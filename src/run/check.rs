@@ -163,6 +163,9 @@ pub enum Ecosystem {
     Rutis,
     /// A yoagent plugin: a process of its own (`plugin = "./file"`).
     Plugin,
+    /// Other agents' hook scripts, run by yobuild's hooks adapter
+    /// (`hooks = "./hooks.json"`).
+    Hooks,
     /// One of yobuild's own UI plugins: a module the page loads.
     Ui,
     /// An MCP server over stdio.
@@ -178,6 +181,7 @@ impl Ecosystem {
             Ecosystem::Dsh => "dsh",
             Ecosystem::Rutis => "rutis",
             Ecosystem::Plugin => "plugin",
+            Ecosystem::Hooks => "hooks",
             Ecosystem::Ui => "ui",
             Ecosystem::Stdio => "stdio",
             Ecosystem::Http => "http",
@@ -251,6 +255,11 @@ pub struct Entry {
     /// loads. Not a problem, not a note: the rest of it works.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
+    /// The skills its package ships, by name, which the agent is given
+    /// (design §19, step E): listed in its system prompt, read when a task
+    /// fits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     /// Whether its process runs in the sandbox (`[sandbox]`, design §17):
     /// a plugin's runtime or a stdio server, with the table; never an HTTP
     /// server (nothing of it runs here).
@@ -281,7 +290,8 @@ pub enum Tier {
 impl Tier {
     fn of_plugin(plugin: &crate::manifest::Plugin) -> Tier {
         let g = &plugin.grants;
-        let reaches = matches!(plugin.kind, PluginKind::Pi(_))
+        // (A pi plugin has the folder; hook scripts are shell commands in it.)
+        let reaches = matches!(plugin.kind, PluginKind::Pi(_) | PluginKind::Hooks { .. })
             || g.workspace
             || g.trust
             || g.exec != crate::manifest::ExecGrant::Off
@@ -658,6 +668,9 @@ impl Report {
                     entry.environment.join(", ")
                 ));
             }
+            if !entry.skills.is_empty() {
+                out.push_str(&format!("  skills: {}\n", entry.skills.join(", ")));
+            }
             if !entry.ignored.is_empty() {
                 out.push_str(&format!(
                     "  not available in yoagent (ignored): {}\n",
@@ -1000,6 +1013,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             PluginKind::Dsh(source) => (Ecosystem::Dsh, source_text(source)),
             PluginKind::Rutis { path, .. } => (Ecosystem::Rutis, path.display().to_string()),
             PluginKind::Process { path } => (Ecosystem::Plugin, path.display().to_string()),
+            PluginKind::Hooks { path } => (Ecosystem::Hooks, path.display().to_string()),
             PluginKind::Ui(name) => (Ecosystem::Ui, format!("yobuild:{name}")),
         };
         // A built-in by its name, not where its file is.
@@ -1031,6 +1045,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 .unwrap_or_default(),
             // (A UI plugin runs only in the page: nothing to confine.)
             ignored: Vec::new(),
+            skills: plan.skills.of(&plugin.name),
             confined: plan.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         };
@@ -1142,7 +1157,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             }
             // Built in, and nothing of it starts: nothing to probe.
             PluginKind::Ui(_) => Vec::new(),
-            PluginKind::Process { .. } => {
+            PluginKind::Process { .. } | PluginKind::Hooks { .. } => {
                 let home = home.as_deref();
                 match process_alone(&manifest, plugin, &session, &cwd, &plan, home).await {
                     Ok(alone) => {
@@ -1197,6 +1212,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             grants: Vec::new(),
             environment: super::Starts::Server(server).environment(),
             ignored: Vec::new(),
+            skills: Vec::new(),
             confined: plan.sandbox.is_some() && ecosystem == Ecosystem::Stdio,
             tier: Tier::of_server(server),
         };
@@ -1378,6 +1394,11 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
                 path.display().to_string(),
                 Some(path.clone()),
             ),
+            PluginKind::Hooks { path } => (
+                Ecosystem::Hooks,
+                path.display().to_string(),
+                Some(path.clone()),
+            ),
             PluginKind::Ui(name) => (Ecosystem::Ui, format!("yobuild:{name}"), None),
         };
         let source = match &plugin.builtin {
@@ -1416,6 +1437,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
             grants: plugin.grants.said(),
             environment: environment(&plugin.name),
             ignored: Vec::new(),
+            skills: Vec::new(),
             confined: manifest.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         });
@@ -1448,6 +1470,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
             grants: Vec::new(),
             environment: super::Starts::Server(server).environment(),
             ignored: Vec::new(),
+            skills: Vec::new(),
             confined: manifest.sandbox.is_some() && ecosystem == Ecosystem::Stdio,
             tier: Tier::of_server(server),
         });
@@ -1474,7 +1497,10 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
     };
     let pins = manifest.plugins.iter().any(|p| match &p.kind {
         PluginKind::Pi(s) | PluginKind::Dsh(s) => matches!(s, Source::Package(_)),
-        PluginKind::Rutis { .. } | PluginKind::Process { .. } | PluginKind::Ui(_) => false,
+        PluginKind::Rutis { .. }
+        | PluginKind::Process { .. }
+        | PluginKind::Hooks { .. }
+        | PluginKind::Ui(_) => false,
     }) || manifest.mcp.iter().any(|m| {
         matches!(
             &m.transport,
@@ -1533,6 +1559,9 @@ fn entry_code(entry: super::Starts<'_>, installed: &install::Installed) -> Resul
             PluginKind::Dsh(source) => package(Set::Dsh, source),
             PluginKind::Rutis { path, .. } | PluginKind::Process { path } => Ok(path.clone()),
             PluginKind::Ui(_) => Err("a UI plugin starts nothing here".into()),
+            PluginKind::Hooks { .. } => {
+                Err("its code is the commands its hooks file names: read them there".into())
+            }
         },
         super::Starts::Server(server) => match &server.transport {
             Transport::Stdio { source, .. } => package(Set::Mcp, source),
@@ -1675,9 +1704,10 @@ async fn process_alone(
             .collect(),
     };
     // A pi plugin's tools are each run's (the pi adapter lists them as a
-    // run starts): one run's.
+    // run starts): one run's. The hooks adapter says with its first run
+    // what of its file it does not run.
     let offered = match plugin.kind {
-        PluginKind::Pi(_) => process_offered(&processes).await,
+        PluginKind::Pi(_) | PluginKind::Hooks { .. } => process_offered(&processes).await,
         _ => Ok(Vec::new()),
     };
     processes.close().await;
@@ -1917,7 +1947,7 @@ fn own_tools(
     sources: Option<&Sources>,
 ) -> (Vec<Tool>, Schemas) {
     let gate_off = manifest.builtins.gate == GateMode::Off;
-    let yoagents = tools_for(manifest.builtins.tools, cwd);
+    let yoagents = tools_for(manifest.builtins.tools, cwd, &[]);
     let mut seen: Schemas = yoagents.iter().map(|t| schema_of(t.as_ref())).collect();
     let mut tools = Vec::new();
     for tool in &yoagents {
@@ -2244,6 +2274,7 @@ mod tests {
             grants: Vec::new(),
             environment: Vec::new(),
             ignored: Vec::new(),
+            skills: Vec::new(),
             confined: false,
             tier: Tier::Container,
         }

@@ -25,6 +25,7 @@ pub(crate) mod plugins;
 pub(crate) mod process;
 pub(crate) mod script;
 pub(crate) mod serve;
+pub(crate) mod skills;
 pub(crate) mod spend;
 
 use std::collections::{HashMap, HashSet};
@@ -438,7 +439,10 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     // two of one name. (A plugin's tools come with each run; yoagent keeps
     // one of these over a plugin's of the same name, and says so.)
     let mut tools = Tools::default();
-    tools.add("yoagent", tools_for(manifest.builtins.tools, &cwd));
+    tools.add(
+        "yoagent",
+        tools_for(manifest.builtins.tools, &cwd, &plan.skills.folders()),
+    );
     if let Some(ask) = &ask_owner {
         tools.add(AskOwner::TOOL, vec![Box::new(ask.clone())]);
     }
@@ -530,6 +534,8 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         }
     }
     .with_system_prompt(prompt)
+    // The skills the manifest's packages ship: listed after the prompt.
+    .with_skills(plan.skills.set.clone())
     .with_messages(resumed.map(|s| s.messages.clone()).unwrap_or_default())
     // The session's id, for logs (a label is informational in yoagent).
     .with_run_label(session.id())
@@ -548,7 +554,11 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         // (A `plugin = …` process that is the policy is an extension of
         // its own, whose checks refuse when it cannot answer.)
         let bridged = |p: &crate::manifest::Plugin| {
-            p.policy && !matches!(p.kind, PluginKind::Process { .. } | PluginKind::Pi(_))
+            p.policy
+                && !matches!(
+                    p.kind,
+                    PluginKind::Process { .. } | PluginKind::Hooks { .. } | PluginKind::Pi(_)
+                )
         };
         match manifest.plugins.iter().any(bridged) {
             true => extension
@@ -1223,7 +1233,9 @@ fn offerer(plugin: &crate::manifest::Plugin, plan: &plugins::Plan) -> Offerer {
         PluginKind::Dsh(_) => Offerer::Dsh(plugins::dsh_plugin_rows(plan, &plugin.name)),
         PluginKind::Rutis { .. } => Offerer::Rutis(plugins::row_id(&plugin.name)),
         // A UI plugin offers no tools (and allows none).
-        PluginKind::Process { .. } | PluginKind::Ui(_) => Offerer::Process(plugin.name.clone()),
+        PluginKind::Process { .. } | PluginKind::Hooks { .. } | PluginKind::Ui(_) => {
+            Offerer::Process(plugin.name.clone())
+        }
     }
 }
 
@@ -1906,18 +1918,25 @@ pub(crate) fn kept_for(runtime: &str, plan: &plugins::Plan) -> Vec<String> {
 /// bash and search start in `cwd` (the file tools read relative paths from
 /// the process's working folder, which is `cwd`) — or reading only, its
 /// paths confined to `cwd`.
-fn tools_for(set: ToolSet, cwd: &Path) -> Vec<Box<dyn AgentTool>> {
+/// yoagent's own tools; `skills`: the folders of the skills the agent was
+/// given (`run/skills.rs`), which the read-only set may read beside `cwd` —
+/// a skill is a file the agent reads when a task fits.
+fn tools_for(set: ToolSet, cwd: &Path, skills: &[PathBuf]) -> Vec<Box<dyn AgentTool>> {
     let here = cwd.display().to_string();
     match set {
-        ToolSet::ReadOnly => vec![
-            Box::new(ReadFileTool::default().with_allowed_paths(vec![here.clone()])),
-            Box::new(ListFilesTool::default().with_allowed_paths(vec![here.clone()])),
-            Box::new(
-                SearchTool::default()
-                    .with_root(here.clone())
-                    .with_allowed_paths(vec![here]),
-            ),
-        ],
+        ToolSet::ReadOnly => {
+            let mut allowed = vec![here.clone()];
+            allowed.extend(skills.iter().map(|s| s.display().to_string()));
+            vec![
+                Box::new(ReadFileTool::default().with_allowed_paths(allowed.clone())),
+                Box::new(ListFilesTool::default().with_allowed_paths(allowed.clone())),
+                Box::new(
+                    SearchTool::default()
+                        .with_root(here)
+                        .with_allowed_paths(allowed),
+                ),
+            ]
+        }
         ToolSet::Coding => vec![
             Box::new(BashTool::default().with_cwd(here.clone())),
             Box::new(ReadFileTool::default()),
@@ -3944,7 +3963,7 @@ mod tests {
     #[test]
     fn read_only_is_reading_listing_and_searching_only() {
         let names = |set| -> Vec<String> {
-            tools_for(set, Path::new("/p"))
+            tools_for(set, Path::new("/p"), &[])
                 .iter()
                 .map(|t| t.name().to_owned())
                 .collect()
@@ -4063,7 +4082,7 @@ mod tests {
     fn two_tools_of_one_name_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut tools = Tools::default();
-        tools.add("yoagent", tools_for(ToolSet::Coding, dir.path()));
+        tools.add("yoagent", tools_for(ToolSet::Coding, dir.path(), &[]));
         assert!(tools.check().is_ok());
         let (session, _driver) = Session::new(false);
         let mut ours = Tools::default();
@@ -4095,7 +4114,7 @@ mod tests {
             e,
             "tool find_plugin from mcp x: the name is yobuild's ([extend])"
         );
-        tools.add("mcp files", tools_for(ToolSet::Coding, dir.path()));
+        tools.add("mcp files", tools_for(ToolSet::Coding, dir.path(), &[]));
         let e = tools.check().unwrap_err().to_string();
         assert_eq!(e, "two tools named bash: from yoagent and mcp files");
     }

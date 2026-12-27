@@ -57,6 +57,12 @@ pub(crate) const SDK_FILES: &[(&str, &[u8])] = &[
         "python/yoagent_plugin.py",
         include_bytes!("../../sdk/python/yoagent_plugin.py"),
     ),
+    // The hooks adapter (`builder/hooks/`): what runs other agents' hook
+    // scripts as a plugin of this protocol.
+    (
+        "hooks/hooks-host.mjs",
+        include_bytes!("../../builder/hooks/hooks-host.mjs"),
+    ),
     // The pi builder's host (`builder/pi/`): what runs the pi adapter as a
     // plugin of this protocol.
     (
@@ -583,6 +589,10 @@ pub(crate) struct Processes {
     folders: Vec<(String, PathBuf)>,
 }
 
+/// The hooks adapter's limit for one hook: past the longest a hook script
+/// may have (600 s, its default), which the adapter itself enforces.
+const HOOKS_TIME: Duration = Duration::from_secs(630);
+
 /// A hook's limit, as the library's own.
 const HOOK_TIME: Duration = Duration::from_secs(30);
 
@@ -667,7 +677,11 @@ impl Processes {
             pi_adapter,
             session,
         } = starting;
-        if files(manifest).next().is_none() && pi.is_empty() {
+        let hooks = manifest
+            .plugins
+            .iter()
+            .any(|p| matches!(p.kind, PluginKind::Hooks { .. }));
+        if files(manifest).next().is_none() && pi.is_empty() && !hooks {
             return Ok(Processes::default());
         }
         // The cache's home when there is one (the binary's), else a
@@ -719,6 +733,11 @@ impl Processes {
         // run in the order the plugins are listed.
         let entries = manifest.plugins.iter().filter_map(|p| match &p.kind {
             PluginKind::Process { path } => Some((p, path.clone(), None)),
+            // Other agents' hook scripts: yobuild's hooks adapter, told
+            // the hooks file (below).
+            PluginKind::Hooks { .. } => {
+                Some((p, sdk.dir.join("hooks").join("hooks-host.mjs"), None))
+            }
             PluginKind::Pi(_) => pi
                 .iter()
                 .find(|(name, _)| *name == p.name)
@@ -728,7 +747,18 @@ impl Processes {
         for (plugin, path, pi_config) in entries {
             let path = path.as_path();
             let failed = |e: String| -> BoxError { format!("plugin {}: {e}", plugin.name).into() };
-            if pi_config.is_none() {
+            let hooks = match &plugin.kind {
+                PluginKind::Hooks { path } => Some(path),
+                _ => None,
+            };
+            if let Some(file) = hooks {
+                if !file.is_file() {
+                    return Err(failed(format!(
+                        "its hooks file is not there, or is no file ({})",
+                        file.display()
+                    )));
+                }
+            } else if pi_config.is_none() {
                 if let Some(why) = not_startable(path) {
                     return Err(failed(why));
                 }
@@ -745,6 +775,13 @@ impl Processes {
             let passed = |name: &str| passes(name).then(|| lookup(name)).flatten();
             let (program, mut args, env) =
                 command(path, &sdk.dir, passed).map_err(|e| failed(e.to_string()))?;
+            // The hooks adapter: told the hooks file and the plugin's name.
+            if let Some(file) = hooks {
+                let file = file.to_str().ok_or_else(|| {
+                    failed(format!("{}: a path that is not UTF-8", file.display()))
+                })?;
+                args.extend([file.to_owned(), plugin.name.clone()]);
+            }
             // A pi plugin: the pi host, told its adapter and its config in a
             // file of its own.
             let mut pi_file = None;
@@ -818,8 +855,18 @@ impl Processes {
                     .map_err(|e| match pi_config {
                         // (The pi host is yobuild's own file: not the plugin's.)
                         Some(_) => failed(format!("it did not start: {e}")),
+                        None if hooks.is_some() => failed(format!("it did not start: {e}")),
                         None => failed(format!("it did not start ({}): {e}", path.display())),
                     })?;
+            // A hook script has its own limit in the hooks file (ten
+            // minutes when it names none): the adapter keeps it.
+            let started = match hooks {
+                // (A `PreToolUse` hook may ask the owner besides.)
+                Some(_) => started
+                    .with_hook_timeout(HOOKS_TIME)
+                    .with_timeout_for(Hook::BeforeTool, Some(HOOKS_TIME + UI_TIMEOUT)),
+                None => started,
+            };
             if plugin.policy && !started.info().has(Hook::BeforeTool) {
                 started.close(Duration::ZERO).await;
                 return Err(failed(
@@ -836,7 +883,7 @@ impl Processes {
                 return Err(failed(problem));
             }
             // A policy may ask the owner, who has `UI_TIMEOUT` to answer.
-            let started = match plugin.policy {
+            let started = match plugin.policy && hooks.is_none() {
                 true => started
                     .with_timeout_for(Hook::BeforeTool, Some(UI_TIMEOUT + Duration::from_secs(30))),
                 false => started,

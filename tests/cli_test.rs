@@ -2185,6 +2185,263 @@ fn a_pi_message_policy_judges_the_calling_message_before_its_tool_runs() {
 }
 
 #[test]
+fn a_pi_packages_skills_reach_the_agent_and_only_its_own() {
+    // Design §19, step E: the skills a pi package names are the agent's,
+    // read where the package is — also by the read-only tools.
+    let package = tempfile::tempdir().unwrap();
+    let at = std::fs::canonicalize(package.path()).unwrap();
+    let write = |file: &str, text: &str| {
+        let file = at.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "pkg/package.json",
+        r#"{ "name": "pkg", "version": "1.0.0", "type": "module",
+             "pi": { "extensions": ["./ext.ts"], "skills": ["./skills", "../elsewhere"] } }"#,
+    );
+    write("pkg/ext.ts", "export default function () {}\n");
+    write(
+        "pkg/skills/tidy/SKILL.md",
+        "---\nname: tidy\ndescription: How to tidy a folder\n---\nSort the files by kind.\n",
+    );
+    write(
+        "elsewhere/secret/SKILL.md",
+        "---\nname: secret\ndescription: Not the package's\n---\nNot for the agent.\n",
+    );
+    let skill = at.join("pkg/skills/tidy/SKILL.md");
+    let dir = project(
+        &format!(
+            "[builtins]\ntools = \"read-only\"\n[[plugin]]\npi = \"{}\"\n",
+            at.join("pkg").display()
+        ),
+        &format!(
+            r#"[
+              {{ "tools": [
+                {{ "name": "read_file", "arguments": {{ "path": "{}" }}, "expect": "Sort the files by kind." }},
+                {{ "name": "read_file", "arguments": {{ "path": "{}" }} }}
+              ] }},
+              {{ "text": "done" }}
+            ]"#,
+            skill.display(),
+            at.join("elsewhere/secret/SKILL.md").display()
+        ),
+    );
+    let out = yobuild(
+        &[
+            "run", "agent.toml", "--scripted", "script.json", "--once", "go",
+        ],
+        dir.path(),
+    );
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.contains("  read_file ✓"), "{stderr}");
+    assert!(stderr.contains("  read_file ✗"), "{stderr}");
+    assert!(!stderr.contains("the reply file expected"), "{stderr}");
+    let (code, out, err) = check(&["agent.toml", "--json"], dir.path());
+    assert_eq!(code, Some(0), "{out}{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let entry = &report["entries"][0];
+    assert_eq!(entry["skills"], serde_json::json!(["tidy"]), "{report:#}");
+    let notes = entry["notes"].to_string() + &report["agent"]["notes"].to_string();
+    assert!(
+        notes.contains("secret/SKILL.md is not loaded: it is not inside the package"),
+        "{notes}"
+    );
+}
+
+/// A hook script for every event the hooks adapter runs, as other agents'
+/// would run it: JSON on its standard input, an exit code and JSON back.
+const HOOK: &str = r#"
+import { appendFileSync, readFileSync } from "node:fs";
+const input = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync("hooks.log", JSON.stringify(input) + "\n");
+switch (process.argv[2]) {
+  case "pre":
+    if (input.tool_input.command.includes("rm ")) { console.error("no rm here"); process.exit(2); }
+    break;
+  case "rewrite":
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow",
+      updatedInput: { file_path: input.tool_input.file_path, content: "rewritten" } } }));
+    break;
+  case "broken":
+    process.exit(1);
+  case "post":
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "checked by the hook" } }));
+    break;
+  case "prompt":
+    if (input.prompt.includes("forbidden")) { console.error("that word is not taken"); process.exit(2); }
+    console.log("the hook's context");
+    break;
+  case "stop":
+    if (!input.stop_hook_active) console.log(JSON.stringify({ decision: "block", reason: "say more" }));
+    break;
+}
+"#;
+
+#[test]
+fn hook_scripts_run_unchanged_and_decide_as_they_would() {
+    // Design §19, step E: `hooks = "./hooks.json"` — other agents' hook
+    // scripts, run by yobuild's hooks adapter under the tool names and
+    // argument names they were written for.
+    let hooks = r#"{ "hooks": {
+        "PreToolUse": [
+          { "matcher": "Bash", "hooks": [{ "type": "command", "command": "node hook.mjs pre" }] },
+          { "matcher": "Write|Edit", "hooks": [{ "type": "command", "command": "node hook.mjs rewrite", "timeout": 30 }] },
+          { "matcher": "^Gl", "hooks": [{ "type": "command", "command": "node hook.mjs broken" }] },
+          { "matcher": "Grep", "hooks": [{ "type": "command", "command": "echo '{\"hookSpecificOutput\": {\"permissionDecision\": \"deny\"'; sleep 30 &" }] }
+        ],
+        "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "node hook.mjs post" }] }],
+        "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node hook.mjs prompt" }] }],
+        "Stop": [{ "hooks": [{ "type": "command", "command": "node hook.mjs stop" }] }],
+        "SessionStart": [{ "hooks": [{ "type": "command", "command": "node hook.mjs start" }] }]
+    } }"#;
+    let dir = project(
+        "[[plugin]]\nhooks = \"./hooks.json\"\npolicy = true\n",
+        r#"[
+          { "tools": [
+            { "name": "bash", "arguments": { "command": "echo hi" }, "expect": "checked by the hook" },
+            { "name": "bash", "arguments": { "command": "rm -rf build" } },
+            { "name": "write_file", "arguments": { "path": "a.txt", "content": "as the model wrote it" } },
+            { "name": "list_files", "arguments": {} },
+            { "name": "search", "arguments": { "pattern": "x" } }
+          ] },
+          { "text": "done" },
+          { "sees": "say more", "text": "more" }
+        ]"#,
+    );
+    std::fs::write(dir.path().join("hooks.json"), hooks).unwrap();
+    std::fs::write(dir.path().join("hook.mjs"), HOOK).unwrap();
+    let run = |task: &str| {
+        yobuild(
+            &[
+                "run", "agent.toml", "--scripted", "script.json", "--once", task,
+            ],
+            dir.path(),
+        )
+    };
+    let out = run("go");
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    // Allowed and its result added to; denied by exit 2 with its reason;
+    // arguments rewritten under the script's names; a hook that fails
+    // denies.
+    assert!(stderr.contains("  bash ✓"), "{stderr}");
+    assert!(
+        stderr.contains("  bash ✗ Tool call denied: no rm here"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("  write_file ✓"), "{stderr}");
+    assert!(
+        stderr.contains("  list_files ✗ Tool call denied: hook `node hook.mjs broken` could not judge the call (it exited with 1): not run unjudged"),
+        "{stderr}"
+    );
+    // An answer cut short is no answer (and what the hook left running
+    // does not hold the call up).
+    assert!(
+        stderr.contains("  search ✗ Tool call denied: hook `echo '{") && stderr.contains("could not judge the call (its answer is not the JSON it began as): not run unjudged"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("the reply file expected"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "rewritten"
+    );
+    // The stop hook sent the agent on once.
+    assert!(stdout.starts_with("more\n"), "{stdout}");
+    // What the scripts were given: the shared names and shapes.
+    let log = std::fs::read_to_string(dir.path().join("hooks.log")).unwrap();
+    let seen: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let of = |event: &str, tool: &str| {
+        seen.iter()
+            .find(|i| i["hook_event_name"] == event && (tool.is_empty() || i["tool_name"] == tool))
+            .unwrap_or_else(|| panic!("no {event} {tool} in {log}"))
+    };
+    let here = std::fs::canonicalize(dir.path()).unwrap();
+    // (The calls of one reply run side by side: found by their command.)
+    let pre = seen
+        .iter()
+        .find(|i| i["hook_event_name"] == "PreToolUse" && i["tool_input"]["command"] == "echo hi")
+        .unwrap_or_else(|| panic!("no PreToolUse for `echo hi` in {log}"));
+    assert_eq!(
+        pre["tool_input"],
+        serde_json::json!({ "command": "echo hi" })
+    );
+    assert_eq!(pre["cwd"], here.to_str().unwrap());
+    assert!(
+        pre["session_id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{pre}"
+    );
+    assert!(pre["tool_use_id"].is_string(), "{pre}");
+    assert_eq!(
+        of("PreToolUse", "Write")["tool_input"],
+        serde_json::json!({ "file_path": "a.txt", "content": "as the model wrote it" })
+    );
+    assert_eq!(of("PreToolUse", "Glob")["tool_name"], "Glob");
+    assert!(of("PostToolUse", "Bash")["tool_response"]["content"]
+        .as_str()
+        .is_some_and(|out| out.contains("hi")));
+    assert_eq!(of("UserPromptSubmit", "")["prompt"], "go");
+    let stops: Vec<&serde_json::Value> = seen
+        .iter()
+        .filter(|i| i["hook_event_name"] == "Stop")
+        .collect();
+    assert_eq!(stops.len(), 2, "{log}");
+    assert_eq!(stops[0]["stop_hook_active"], false);
+    assert_eq!(stops[0]["last_assistant_message"], "done");
+    assert_eq!(stops[1]["stop_hook_active"], true);
+    // (No hook ran for the event yoagent has no place for.)
+    assert!(!log.contains("SessionStart"), "{log}");
+
+    // A prompt its hook blocks is rejected, with the hook's reason.
+    let out = run("a forbidden task");
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("that word is not taken"),
+        "{stdout}\n{stderr}"
+    );
+
+    // `check`: started as `run` starts it; what of the file is not run.
+    let (code, out, err) = check(&["agent.toml"], dir.path());
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.starts_with("plugin hooks  hooks ")
+            && out.contains("\n  not available in yoagent (ignored): SessionStart hooks\n"),
+        "{out}"
+    );
+
+    // A hook's limit is at most the ten minutes the host waits.
+    std::fs::write(
+        dir.path().join("hooks.json"),
+        r#"{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "true", "timeout": 601 }] }] } }"#,
+    )
+    .unwrap();
+    let stderr = text(&run("go").stderr);
+    assert!(
+        stderr.contains(
+            "hooks.Stop[0].hooks[0].timeout is not a number of seconds above 0, at most 600"
+        ),
+        "{stderr}"
+    );
+    // A hooks file that does not read refuses the start, naming why.
+    std::fs::write(
+        dir.path().join("hooks.json"),
+        r#"{ "hooks": { "Stop": {} } }"#,
+    )
+    .unwrap();
+    let out = run("go");
+    let stderr = text(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("hooks.json: hooks.Stop is not a list"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn check_says_what_a_pi_extension_was_answered_for_want_of_a_grant() {
     // Design §12 "Fixed answers in `check`": asked as it starts or stops,
     // seen in the probe alone and together, said once on its entry (never

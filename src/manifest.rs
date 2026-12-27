@@ -555,6 +555,11 @@ pub enum PluginKind {
     /// process of its own. How it is run goes by the file's name
     /// ([`Program::of`]).
     Process { path: PathBuf },
+    /// Other agents' hook scripts (design §19, step E): a hooks file —
+    /// the settings shape those agents share, `{ "hooks": { "PreToolUse":
+    /// [ … ] } }` — whose commands yobuild's hooks adapter runs, unchanged,
+    /// as one plugin process.
+    Hooks { path: PathBuf },
 }
 
 /// How a `plugin = "./file"` is started, by the file's name.
@@ -1072,6 +1077,7 @@ struct RawPlugin {
     dsh: Option<Spanned<String>>,
     rutis: Option<Spanned<String>>,
     plugin: Option<Spanned<String>>,
+    hooks: Option<Spanned<String>>,
     runtime: Option<Runtime>,
     config: Option<Spanned<toml::Value>>,
     allow: Option<Spanned<Vec<Spanned<String>>>>,
@@ -1206,6 +1212,7 @@ impl Manifest {
                 PluginKind::Dsh(_)
                 | PluginKind::Rutis { .. }
                 | PluginKind::Process { .. }
+                | PluginKind::Hooks { .. }
                 | PluginKind::Ui(_) => {}
             }
         }
@@ -1345,7 +1352,10 @@ impl Manifest {
             match &plugin.kind {
                 PluginKind::Pi(source) => pinned("pi", source, span.clone()).map_err(located)?,
                 PluginKind::Dsh(source) => pinned("dsh", source, span.clone()).map_err(located)?,
-                PluginKind::Rutis { .. } | PluginKind::Process { .. } | PluginKind::Ui(_) => {}
+                PluginKind::Rutis { .. }
+                | PluginKind::Process { .. }
+                | PluginKind::Hooks { .. }
+                | PluginKind::Ui(_) => {}
             }
             // pi's adapter has one model for every extension: `model` on
             // every pi plugin or none (the one rule).
@@ -1924,6 +1934,24 @@ fn grants(
             ..Grants::default()
         });
     }
+    if let PluginKind::Hooks { .. } = kind {
+        // Hook scripts ask nothing of the host but an owner's answer.
+        let other = [
+            raw.workspace.as_ref().map(|t| (t.span(), "workspace")),
+            raw.trust.as_ref().map(|t| (t.span(), "trust")),
+            raw.model.as_ref().map(|m| (m.span(), "model")),
+            raw.wake.as_ref().map(|t| (t.span(), "wake")),
+            raw.exec.as_ref().map(|e| (e.span(), "exec")),
+        ];
+        if let Some((at, key)) = other.into_iter().flatten().next() {
+            let m = format!("a hooks plugin takes `env` only, not `{key}` (hook scripts run in the agent's folder and call no host service)");
+            return Err((at, m));
+        }
+        return Ok(Grants {
+            env,
+            ..Grants::default()
+        });
+    }
     if let Some(exec) = &raw.exec {
         return Err((exec.span(), "exec is for a pi extension (`pi.exec`)".into()));
     }
@@ -1982,7 +2010,7 @@ fn plugin(
     dir: &Path,
     credentials: &[String],
 ) -> Result<(Plugin, Range<usize>), Located> {
-    let given: Vec<&Spanned<String>> = [&raw.pi, &raw.dsh, &raw.rutis, &raw.plugin]
+    let given: Vec<&Spanned<String>> = [&raw.pi, &raw.dsh, &raw.rutis, &raw.plugin, &raw.hooks]
         .into_iter()
         .flatten()
         .collect();
@@ -1990,7 +2018,7 @@ fn plugin(
         let span = given.get(1).map_or(table, |s| s.span());
         return Err((
             span,
-            "a [[plugin]] names exactly one of pi, dsh, rutis or plugin".into(),
+            "a [[plugin]] names exactly one of pi, dsh, rutis, plugin or hooks".into(),
         ));
     };
     let span = spec.span();
@@ -1999,7 +2027,7 @@ fn plugin(
     }
     let config = match raw.config {
         None => None,
-        Some(config) => match json(config.get_ref().clone()) {
+        Some(ref config) => match json(config.get_ref().clone()) {
             serde_json::Value::Object(map) => {
                 check_config(&serde_json::Value::Object(map.clone()), "")
                     .map_err(|m| (config.span(), m))?;
@@ -2012,7 +2040,27 @@ fn plugin(
         },
     };
     let builtin = spec.get_ref().strip_prefix("yobuild:").map(str::to_owned);
-    let kind = if let Some(file) = &raw.plugin {
+    let kind = if let Some(file) = &raw.hooks {
+        let text = file.get_ref();
+        if !["./", "../", "/"].iter().any(|p| text.starts_with(p)) {
+            let m = format!(
+                "{text:?}: `hooks` names a hooks file (`./hooks.json`: an event's name, then its hook scripts): its path begins with ./, ../ or /"
+            );
+            return Err((span, m));
+        }
+        // It runs hook scripts and nothing else.
+        if let Some(allow) = &raw.allow {
+            let m = "a hooks plugin takes no `allow` (it offers no tools)";
+            return Err((allow.span(), m.into()));
+        }
+        if let Some(config) = &raw.config {
+            let m = "a hooks plugin takes no `config` (its hooks file is its settings)";
+            return Err((config.span(), m.into()));
+        }
+        PluginKind::Hooks {
+            path: normal(&dir.join(text)),
+        }
+    } else if let Some(file) = &raw.plugin {
         let text = file.get_ref();
         if text.starts_with("yobuild:") {
             let m = format!("{text:?}: yobuild's own plugins are named by `rutis`, `pi` or `dsh`");
@@ -2087,7 +2135,12 @@ fn plugin(
             let name = match (&builtin, &kind) {
                 (Some(name), _) => name.clone(),
                 (None, PluginKind::Pi(s) | PluginKind::Dsh(s)) => default_name(s),
-                (None, PluginKind::Rutis { path, .. } | PluginKind::Process { path }) => stem(path),
+                (
+                    None,
+                    PluginKind::Rutis { path, .. }
+                    | PluginKind::Process { path }
+                    | PluginKind::Hooks { path },
+                ) => stem(path),
                 (None, PluginKind::Ui(name)) => name.clone(),
             };
             (name, span)

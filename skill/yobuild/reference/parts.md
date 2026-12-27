@@ -35,7 +35,7 @@ arguments: `yobuild check --json` lists them (`agent.tools[].parameters`).
 |---|---|---|
 | a plan / to-do list | `@juicesharp/rpiv-todo@2.12.0` **CI** | the tool `todo` |
 | web search and pages | `pi-web-access@0.41.0` | 4 tools (untested by yobuild's CI: `check` first). Its paid engines read their own keys (`TAVILY_API_KEY`, `BRAVE_API_KEY`, `EXA_API_KEY`, …): plugins start without the person's variables, so each needs `grants = { env = ["TAVILY_API_KEY"] }` (`check` notes what its code reads but does not get; every pi plugin of the agent takes the same `env` grant) |
-| delegate to sub-agents | `pi-subagents@0.78.0` | 4 tools, 2 skills (skills are not loaded by yobuild) |
+| delegate to sub-agents | `pi-subagents@0.78.0` | 4 tools, 2 skills |
 | a wiki of notes | `openwiki@0.7.2` | 6 tools |
 | a plan-review policy | `@plannotator/pi-extension@0.28.22` | tool-call hooks (no tools) |
 | ask the user (pi's way) | `@juicesharp/rpiv-ask-user-question@2.13.8` | 1 tool — prefer `ask_owner` |

@@ -168,8 +168,13 @@ web = true
 
 - **pi extensions** (`pi = "pkg@1.2.3"`, or a path) and **DSH plugins**
   (`dsh = "pkg@1.2.3"`, or a path) run unchanged, in Node, through
-  yoagent-rutis's adapters. Their skills are not loaded: put what they
-  teach into your prompt.
+  yoagent-rutis's adapters. The skills a pi package ships are given to
+  the agent; a DSH package's are not: put what they teach into your
+  prompt.
+- **Hook scripts** you already have for another agent
+  (`hooks = "./hooks.json"`) run unchanged: a script that gets a tool
+  call as JSON and allows or blocks it by its exit code judges this
+  agent's calls too.
 - **rutis plugins** (`rutis = "./plugin.ts"`, `runtime = "node"`) are
   plugins of your own, in TypeScript. One lives in its own npm package:
   - the nearest folder above it with a `package.json`, which must be

@@ -58,6 +58,23 @@ next release). The DSH base is unchanged.
   - an `after_tool` handler that clears a result's `details` leaves
     them as they were (the plugin protocol reads "none" as
     "unchanged").
+- **A pi package's skills reach the agent.** The AgentSkills folders a
+  pi package ships are listed in the agent's system prompt (name,
+  description, where its `SKILL.md` is), and the agent reads one when a
+  task fits — also with `tools = "read-only"`, which may read those
+  folders beside its own. `check` lists them under the entry
+  (`skills`). They were left out before, with a note. A package's
+  prompts and themes are still not loaded.
+- **`hooks = "./hooks.json"`**, a new kind of `[[plugin]]`: other
+  agents' hook scripts, run unchanged by one adapter plugin. A script
+  gets a JSON object on its standard input (the tool under the name and
+  argument names such scripts match: `Bash`, `Read`, `Write`, `Edit`,
+  `Glob`, `Grep`, `mcp__server__tool`) and answers by its exit code and
+  optional JSON. `PreToolUse` judges a call (allow, deny, ask the
+  owner, new arguments), `PostToolUse` adds to a result,
+  `UserPromptSubmit` can block a task, `Stop` can send the agent on. A
+  `PreToolUse` hook that fails denies the call. `check` lists what of
+  the file is not run.
 - **A lock's `pi` set records the pi builder** it was resolved with (its
   `base`, as the `dsh` set records the DSH base). A lock that records
   another builder is refused by `--locked` ("was built by another

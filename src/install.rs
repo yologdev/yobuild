@@ -215,7 +215,10 @@ fn pins(
         let (set, source) = match &plugin.kind {
             PluginKind::Pi(source) => (Set::Pi, source),
             PluginKind::Dsh(source) => (Set::Dsh, source),
-            PluginKind::Rutis { .. } | PluginKind::Process { .. } | PluginKind::Ui(_) => continue,
+            PluginKind::Rutis { .. }
+            | PluginKind::Process { .. }
+            | PluginKind::Hooks { .. }
+            | PluginKind::Ui(_) => continue,
         };
         let package = match source {
             Source::Package(package) => package,
