@@ -5,7 +5,9 @@
 //! Nothing of a skill is copied or rewritten: it is read where its package
 //! is installed.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use yoagent::SkillSet;
 
