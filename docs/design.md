@@ -6688,8 +6688,8 @@ with no shim that could be wrong about them.
   two packages share (the later plugin's is used), are notes. `check`
   lists them on the entry. A package the agent loads itself
   (`load_plugin`) still comes with its tools only.
-- **MCP server entries.** A pi package has none. A DSH package's are
-  decided with DSH itself (step F).
+- **MCP server entries.** A pi package has none, and neither has a DSH
+  package as yobuild reads it (step F).
 - **Hook scripts.** `hooks = "./hooks.json"` is a plugin whose program
   is yobuild's own hooks adapter (`builder/hooks/hooks-host.mjs`, on the
   Node SDK), told the hooks file. The file is the settings shape other
@@ -6722,3 +6722,64 @@ with no shim that could be wrong about them.
   and nothing else: hook scripts run in the agent's folder with the kept
   environment, confined by `[sandbox]` like any plugin.
 
+
+
+### The DSH decision (step F)
+
+The plan gave DSH two days: bundle a Cordis host with a DSH plugin, and
+end DSH code support if that failed or the work would pass five days.
+It did not fail. DSH's own packages, a DSH plugin and the unchanged DSH
+adapter load on a bare Cordis context and offer their tools; so DSH code
+support stays, on a host of yobuild's own, and nothing of DSH is ported.
+
+- **One process for every DSH plugin** (`builder/dsh/dsh-host.mjs`, on
+  the Node SDK), as there was one `dsh` runtime: DSH plugins find each
+  other's services in one Cordis context, which is how DSH means them to
+  run. yobuild writes it a start file — the DSH folder, the rows in
+  order (the base, DSH's host services or the DSH host when asked for,
+  each plugin's own rows, the adapter) — and it loads each with
+  `ctx.plugin`. A module is the Cordis plugin it is; the two files
+  written for rutis's SDK (the adapter, the dialogs) get a `definePlugin`
+  that turns the spec into a Cordis plugin with the few context methods
+  they use.
+- **What the rows find there**: `yoagent` (a handler registry and the
+  log), `ui`, `host_session` and `host_workspace` — each a thin object
+  whose methods are host calls (`ui.request`, `session.wake`,
+  `workspace.cwd`, …). yobuild serves them as it served the row
+  `dsh-host`, so what a grant gives and what a refusal says did not
+  move.
+- **Nothing starts half.** Under rutis a row waiting for a service read
+  as started, and a second probe had to look from inside. Here every
+  row must have started before `initialize` is answered. One that
+  waits names the services it waits for, and yobuild says it as before
+  ("DSH plugins wait for services nobody provides: …", "the DSH host
+  did not start: …"); one that failed is said with its own error, also
+  when it waited first; one still starting after a minute is said so.
+  The DSH host's service must be there when the plugins have grants.
+  Later, a row that leaves the running state is a notice ("A DSH plugin
+  stopped: the row … is no longer running"), and what Cordis only logs
+  (a listener that threw) goes to yobuild's log.
+- **TypeScript as before**: tsx, from the DSH folder, as the rutis
+  runtime had it.
+- **Whose line it is.** Every DSH plugin shares one log. The DSH host's
+  own row gets a `yoagent` of its own, so its warnings are read as its
+  own; another row's line that begins `[dsh-host]` is marked as a
+  plugin's, and no other plugin process may name itself as this one.
+- **Handlers offer tools.** The adapter's handler — and one a DSH plugin
+  registers itself — gives a run its tools, runs them, may add to a
+  request and is told the run's end. A handler that would judge calls,
+  check input or watch events is refused as it registers: that is a
+  plugin of its own (`plugin = …`), where a policy that cannot answer
+  denies. (Under rutis such a handler was served; no DSH package known
+  to yobuild has one.)
+- **`check` starts it as `run` does**: alone with yobuild's rows and the
+  one plugin's — granted, confined, the kept environment — then one
+  run's tools and what it adds to the first request, less what the
+  same process offers with yobuild's rows alone. yoagent-rutis's
+  probe is no longer used for DSH.
+- **Skills and MCP entries** were to be kept either way. DSH packages as
+  yobuild reads them (`inspect-package.mjs`) name neither, and their
+  code keeps running, so there is nothing to convert.
+
+Left on the bridge until it is retired (step G): a manifest's own rutis
+plugins, and the packages the agent loads itself.

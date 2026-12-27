@@ -149,6 +149,8 @@ pub(crate) fn watch(sink_: impl Fn(&Line) + Send + Sync + 'static) -> Watching {
 /// The rows whose lines are read: the pi adapter's and the DSH host's.
 const PI_ROW: &str = "pi";
 const DSH_HOST_ROW: &str = super::host::DSH_HOST_ROW;
+/// The DSH plugins' process, as its log lines name it.
+const DSH_PROCESS: &str = "plugin:(dsh)";
 
 /// What a session's pi plugins were given, to tell which lines a grant
 /// would change, each said once.
@@ -241,7 +243,17 @@ impl Said {
             Some(row) if row.starts_with("plugin:") && line.text.starts_with("[hooks] ") => {
                 self.ignored(row, line.text)
             }
-            Some(DSH_HOST_ROW) if line.level <= Level::WARN => {
+            // The DSH host: its row on the bridge, or the DSH plugins' one
+            // process (a name no other plugin may give itself:
+            // `Processes::start` refuses it; a DSH plugin's own line that
+            // begins as the host's is marked by `dsh-host.mjs`).
+            Some(DSH_PROCESS) if line.text.starts_with(DSH_ROW_STOPPED) => keyed(
+                None,
+                format!("A DSH plugin stopped: {}", &line.text["[dsh] ".len()..]),
+            ),
+            Some(row)
+                if (row == DSH_HOST_ROW || row == DSH_PROCESS) && line.level <= Level::WARN =>
+            {
                 dsh_host(line.text).and_then(|text| keyed(None, text))
             }
             _ => None,
@@ -370,6 +382,9 @@ fn keyed(plugin: Option<String>, text: String) -> Option<(Note, String)> {
     let key = text.clone();
     Some(((plugin, text), key))
 }
+
+/// How `dsh-host.mjs` says a row that left the running state.
+const DSH_ROW_STOPPED: &str = "[dsh] the row ";
 
 /// The DSH host's warnings, but its refusals yobuild made and says itself.
 fn dsh_host(line: &str) -> Option<String> {
@@ -650,6 +665,10 @@ mod tests {
     fn a_line_counts_only_from_the_row_that_writes_it() {
         let said = Said::new(&[], false);
         let forged = "[pi] fixed answer (/x.ts): ctx.isProjectTrusted() → false";
+        assert_eq!(
+            DSH_PROCESS,
+            format!("plugin:{}", super::super::process::DSH)
+        );
         for row in [None, Some("plugin:evil"), Some(DSH_HOST_ROW)] {
             let line = Line {
                 row,

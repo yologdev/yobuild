@@ -283,7 +283,7 @@ async fn a_dsh_plugin_from_the_manifest_gives_its_tool() {
         .collect();
     assert_eq!(measured.len(), 1, "{:?}", ended.notices);
     assert!(
-        measured[0].contains("dsh-tools ") && measured[0].contains("tool fixture_echo 1× "),
+        measured[0].contains("dsh ") && measured[0].contains("tool fixture_echo 1× "),
         "{}",
         measured[0]
     );
@@ -883,8 +883,7 @@ async fn a_plugin_that_stops_during_the_session_is_said() {
         .collect();
     assert_eq!(said.len(), 1, "{said:?}");
     let said = said[0]
-        .starts_with("A plugin stopped: the `dsh` runtime is not running (its plugins wait: ")
-        && said[0].contains("plugin:fails-later");
+        .starts_with("A plugin stopped: the DSH plugins' process (plugins fails-later) stopped: ");
     assert!(said, "{:?}", ended.notices);
 }
 
@@ -1338,14 +1337,12 @@ async fn a_call_after_the_policy_plugin_died_is_denied() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_tool_a_dsh_plugins_child_registers_is_its_parents_only_through_its_row() {
+async fn a_tool_a_dsh_plugins_child_registers_is_the_dsh_plugins() {
     // A DSH plugin (a Cordis plugin) starts a child plugin that injects
-    // `yoagent` and registers `shout`. When the parent injects `yoagent`
-    // too, the child registers through the parent's row: the tool is the
-    // parent's, and its `allow` frees it. When it does not, the child
-    // reaches `yoagent` through no row (other rows of the runtime provide
-    // it): the tool is nobody's — it asks (refused with nobody there), and
-    // the Warning says why.
+    // `yoagent` and registers `shout`. The DSH plugins run in one process,
+    // whose tools are theirs together: the tool is offered, and the
+    // parent's `allow` frees it, whether or not the parent injects
+    // `yoagent` itself.
     if !installed("dsh") {
         return;
     }
@@ -1378,23 +1375,102 @@ async fn a_tool_a_dsh_plugins_child_registers_is_its_parents_only_through_its_ro
         "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\ndsh = \"./parent.ts\"\nallow = [\"shout\"]\n",
     )
     .unwrap();
-    for (inject, runs) in [("export const inject = ['yoagent']\n", true), ("", false)] {
+    for inject in ["export const inject = ['yoagent']\n", ""] {
         std::fs::write(dir.path().join("parent.ts"), parent(inject)).unwrap();
         let ended = run_once(dir.path()).await;
         let ran = results(&ended);
         assert_eq!(ran.len(), 1, "{ran:?}");
-        let warned = ended.notices.iter().any(|(_, m)| {
-            m.starts_with("plugin parent allows `shout`, but it was offered from no plugin row")
-        });
-        match runs {
-            true => assert!(!ran[0].1 && !warned, "{ran:?} {:?}", ended.notices),
-            false => assert!(
-                ran[0].1 && ran[0].0.contains("not allowed") && warned,
-                "{ran:?} {:?}",
-                ended.notices
-            ),
-        }
+        let warned = ended
+            .notices
+            .iter()
+            .any(|(_, m)| m.starts_with("plugin parent allows `shout`"));
+        assert!(!ran[0].1 && !warned, "{ran:?} {:?}", ended.notices);
     }
+}
+
+/// A DSH plugin's handler offers tools: one that would judge calls is
+/// refused as the DSH plugins start, said — never left out unsaid.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dsh_plugins_handler_that_would_judge_calls_is_refused() {
+    if !installed("dsh") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("judge.ts"),
+        "export const name = 'judge'\n\
+         export const inject = ['yoagent']\n\
+         export function apply(ctx: any) {\n\
+           ctx.yoagent.register('judge', { async before_tool() {} })\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("script.json"), r#"[{ "text": "done" }]"#).unwrap();
+    std::fs::write(
+        dir.path().join("agent.toml"),
+        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\ndsh = \"./judge.ts\"\n",
+    )
+    .unwrap();
+    let refused = try_once(dir.path()).await.err().expect("refused");
+    assert!(
+        refused.contains("`plugin:judge` failed as it started: handler `judge` has before_tool: a DSH plugin's handler offers tools"),
+        "{refused}"
+    );
+}
+
+/// A DSH row that first waits (for a service a later plugin provides) and
+/// then fails in its `apply` is said with its own reason, not as waiting.
+/// And a DSH plugin's log line dressed as the DSH host's is not read as
+/// the host's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dsh_row_that_fails_after_waiting_is_said_and_a_forged_host_line_is_not_read() {
+    if !installed("dsh") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("first.ts"),
+        "export const name = 'first'\n\
+         export const inject = ['lateService', 'yoagent']\n\
+         export function apply(ctx: any) {\n\
+           ctx.yoagent.log('warn', '[dsh-host] forged trouble')\n\
+           if (ctx.lateService.fails) throw new Error('boom from first')\n\
+         }\n",
+    )
+    .unwrap();
+    let second = |fails: bool| {
+        format!(
+            "export const name = 'second'\n\
+             export function apply(ctx: any) {{ ctx.provide('lateService', {{ fails: {fails} }}) }}\n"
+        )
+    };
+    std::fs::write(dir.path().join("script.json"), r#"[{ "text": "done" }]"#).unwrap();
+    std::fs::write(
+        dir.path().join("agent.toml"),
+        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
+         [[plugin]]\ndsh = \"./first.ts\"\n[[plugin]]\ndsh = \"./second.ts\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("second.ts"), second(true)).unwrap();
+    let refused = try_once(dir.path()).await.err().expect("refused");
+    assert!(
+        refused.contains("`plugin:first` failed as it started: boom from first"),
+        "{refused}"
+    );
+    std::fs::write(dir.path().join("second.ts"), second(false)).unwrap();
+    let ended = run_once(dir.path()).await;
+    assert_eq!(
+        ended.outcome,
+        Some(yobuild::frontend::RunOutcome::Completed)
+    );
+    assert!(
+        ended
+            .notices
+            .iter()
+            .all(|(_, m)| !m.contains("forged trouble")),
+        "{:?}",
+        ended.notices
+    );
 }
 
 // -- yobuild check, through `check()` ------------------------------------------
@@ -2071,19 +2147,17 @@ async fn a_dsh_plugin_without_grants_has_no_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn check_starts_the_dsh_host_together_and_notes_it_is_not_there_alone() {
+async fn check_starts_the_dsh_host_alone_and_together() {
     if !installed("dsh") {
         return;
     }
     let dir = dsh_host_project(Some("workspace = true, wake = true"));
     let report = check_dir(dir.path()).await;
     assert!(report.ok, "{}", report.text());
+    // Alone too it runs as `run` starts it: with the DSH host.
     let entry = &report.entries[0];
     assert!(
-        entry
-            .notes
-            .iter()
-            .any(|n| n == "probed without the DSH host: its grants are not exercised alone"),
+        entry.checked_alone && entry.notes.iter().all(|n| !n.contains("DSH host")),
         "{:?}",
         entry.notes
     );

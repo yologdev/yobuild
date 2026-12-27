@@ -167,10 +167,9 @@ web = true
 ## Plugins and servers
 
 - **pi extensions** (`pi = "pkg@1.2.3"`, or a path) and **DSH plugins**
-  (`dsh = "pkg@1.2.3"`, or a path) run unchanged, in Node, through
-  yoagent-rutis's adapters. The skills a pi package ships are given to
-  the agent; a DSH package's are not: put what they teach into your
-  prompt.
+  (`dsh = "pkg@1.2.3"`, or a path) run unchanged, in Node: each pi
+  plugin in a process of its own, the DSH plugins together in one. The
+  skills a pi package ships are given to the agent.
 - **Hook scripts** you already have for another agent
   (`hooks = "./hooks.json"`) run unchanged: a script that gets a tool
   call as JSON and allows or blocks it by its exit code judges this
@@ -275,7 +274,7 @@ reports each entry as the manifest gives it, its tools only the names its
 the folder, trust, `exec` or `env`).
 
 `check` needs no model and no key. It starts each plugin and server
-alone (a few DSH plugins that the DSH runtime loads anyway are checked
+alone (a DSH plugin that needs another DSH plugin's service is checked
 only together), then, when no entry has a problem, the agent together.
 For each entry it says:
 - what it offers;

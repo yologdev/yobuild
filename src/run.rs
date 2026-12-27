@@ -934,7 +934,7 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
                 // A `plugin = …` process gone: said once. Its checks refuse
                 // from then on (a policy's every call).
                 for (plugin, why) in processes.stopped() {
-                    let stopped = format!("plugin {plugin} stopped: {why}");
+                    let stopped = format!("{} stopped: {why}", stopped_who(&manifest, &plugin));
                     tracing::error!("{stopped}");
                     session.notice(NoticeLevel::Error, format!("A plugin stopped: {stopped}"));
                     // Fixed words: its reason holds the plugin's own output,
@@ -1076,8 +1076,9 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     // (a `--once` run quits at its run's end) is said here, then each is
     // told to exit, and killed.
     for (plugin, why) in processes.stopped() {
-        tracing::error!("plugin {plugin} stopped: {why}");
-        eprintln!("yobuild: plugin {plugin} stopped: {why}");
+        let who = stopped_who(&manifest, &plugin);
+        tracing::error!("{who} stopped: {why}");
+        eprintln!("yobuild: {who} stopped: {why}");
     }
     processes.close().await;
     ended.loaded = (!kept.is_empty()).then(|| load::kept_text(&kept, &files));
@@ -1175,6 +1176,8 @@ enum Offerer {
     // (No longer made: a pi plugin is a process. Removed with the bridge.)
     #[allow(dead_code)]
     Pi(Vec<PathBuf>),
+    // (No longer made: the DSH plugins are a process. Removed with the bridge.)
+    #[allow(dead_code)]
     Dsh(Vec<String>),
     Rutis(String),
     /// A `plugin = …` process, by its manifest name: its tools are not the
@@ -1225,12 +1228,13 @@ pub(crate) fn builder_files() -> impl Iterator<Item = (&'static str, &'static [u
 }
 
 /// Who may offer `plugin`'s allowed tools.
-fn offerer(plugin: &crate::manifest::Plugin, plan: &plugins::Plan) -> Offerer {
+fn offerer(plugin: &crate::manifest::Plugin, _plan: &plugins::Plan) -> Offerer {
     match &plugin.kind {
         // A process of its own (`builder/pi/pi-host.mjs`): what it offers
         // is its plugin's.
         PluginKind::Pi(_) => Offerer::Process(plugin.name.clone()),
-        PluginKind::Dsh(_) => Offerer::Dsh(plugins::dsh_plugin_rows(plan, &plugin.name)),
+        // Every DSH plugin runs in one process: their tools are one owner's.
+        PluginKind::Dsh(_) => Offerer::Process(process::DSH.to_owned()),
         PluginKind::Rutis { .. } => Offerer::Rutis(plugins::row_id(&plugin.name)),
         // A UI plugin offers no tools (and allows none).
         PluginKind::Process { .. } | PluginKind::Hooks { .. } | PluginKind::Ui(_) => {
@@ -1596,18 +1600,7 @@ async fn start(
     }
     // DSH's own host services, on request, and the DSH host's session log:
     // in a home of their own.
-    let dsh_home = match plan.dsh && (plan.dsh_services || plan.dsh_host) {
-        true => Some(DshHome::new()?),
-        false => None,
-    };
-    if plan.dsh {
-        let dir = plan.dsh_dir.clone();
-        builder = builder.node("dsh", &dir);
-        runtimes.push(("dsh".into(), dir));
-        for (name, value) in dsh_home.iter().flat_map(DshHome::env) {
-            builder = builder.env("dsh", name, value);
-        }
-    }
+    let dsh_home = dsh_home(plan)?;
     // Each rutis plugin's package, a runtime of its own.
     for (at, dir) in plan.rutis.iter().enumerate() {
         let name = plugins::rutis_runtime_name(at);
@@ -1625,11 +1618,16 @@ async fn start(
     }
     builder = kept_environment(builder, manifest, plan, &runtimes);
     let mut host = builder.start(root).await?;
-    if !plan.rows.is_empty() {
-        let rows = with_session_log(plan, dsh_home.as_ref())?;
-        host.load(rows)
-            .await
-            .map_err(|e| dsh_waiting(e, plan, manifest.dsh.host_services))?;
+    // The DSH plugins' rows are their own process's (design §19, step F):
+    // told to it below. The bridge loads the rest (rutis plugins).
+    let rows: Vec<Row> = plan
+        .rows
+        .iter()
+        .filter(|row| !row.runtime_is("dsh"))
+        .cloned()
+        .collect();
+    if !rows.is_empty() {
+        host.load(rows).await?;
         // The adapters' handlers, each from its own row; and a rutis plugin
         // marked `policy` registers its judge in its own time (a row may be
         // Active before its `apply` ends): a run started before would find
@@ -1642,6 +1640,7 @@ async fn start(
         let handlers: Vec<(&str, &str)> = plan
             .handlers
             .iter()
+            .filter(|h| **h != plan.dsh_handler)
             .map(|h| (h.as_str(), rows(h)))
             .collect();
         let judges: Vec<String> = manifest
@@ -1652,12 +1651,10 @@ async fn start(
             .collect();
         wait_for(&bridge, &handlers, &judges, &host).await?;
     }
-    if !plan.dsh_modules.is_empty() {
-        dsh_services(&mut host, plan, manifest.dsh.host_services).await?;
-    }
-    if plan.dsh_host {
-        dsh_host_started(&mut host, plan).await?;
-    }
+    let dsh = dsh_start(plan, dsh_home.as_ref(), None)?;
+    // Rows that wait for services nobody provides, in the words the plan
+    // has the hints for.
+    let dsh_refused = |waiting: &[(String, Vec<String>)]| dsh_refusal(waiting, plan, manifest);
     // The `plugin = …` processes, last: each is taken into use as it
     // starts, so nothing else waits on them.
     let processes = process::Processes::start(process::Starting {
@@ -1669,6 +1666,8 @@ async fn start(
         pi: &plan.pi_plugins,
         pi_adapter: &plan.pi_adapter,
         session,
+        dsh,
+        dsh_refused: &dsh_refused,
     })
     .await?;
     Ok(Started {
@@ -2304,28 +2303,6 @@ async fn finish(
     }
 }
 
-/// Whether the services the DSH plugins' rows inject (`plan.dsh_modules`)
-/// exist in the DSH runtime, and their modules import there: a plugin
-/// missing a service never starts, while its row reads as started (the
-/// waiting is inside DSH's own loader) — so ask from inside, with the
-/// adapters' service probe. A service still missing after a short look is
-/// looked for again, longer, before the run is refused (a provider may
-/// start slowly).
-async fn dsh_services(
-    host: &mut PluginHost,
-    plan: &plugins::Plan,
-    host_services: bool,
-) -> Result<(), BoxError> {
-    let mut missing = Vec::new();
-    for wait in [1000, 3000] {
-        missing = probe_services(host, "dsh", &plan.dsh_dir, &plan.dsh_modules, &[], wait).await?;
-        if missing.is_empty() {
-            return Ok(());
-        }
-    }
-    Err(dsh_missing(&missing, plan, host_services))
-}
-
 /// A plugin or stdio MCP server: what starts a process of its own (a
 /// plugin's runtime, a server), and so gets the kept environment and what
 /// its entry passes (design §12 "Step 5"). Made by [`starts`]: a `Server`
@@ -2767,31 +2744,78 @@ fn with_session_log(plan: &plugins::Plan, home: Option<&DshHome>) -> Result<Vec<
     }
 }
 
-/// Whether the DSH host (`dsh-host.ts`) started: it provides
-/// `yoagent-dsh-host` once every service it injects exists. Without it the
-/// DSH adapter finds no host and runs every call agentless — the plugins'
-/// grants not honoured, unsaid — so a host that does not start refuses the
-/// run, naming what it waits for. Looked at as `dsh_services` does.
-async fn dsh_host_started(host: &mut PluginHost, plan: &plugins::Plan) -> Result<(), BoxError> {
-    let module = plan.dsh_dir.join("dsh-host.ts").display().to_string();
-    let mut missing = Vec::new();
-    for wait in [1000, 3000] {
-        missing = probe_services(
-            host,
-            "dsh",
-            &plan.dsh_dir,
-            std::slice::from_ref(&module),
-            &[DSH_HOST_SERVICE],
-            wait,
-        )
-        .await?;
-        if dsh_host_refusal(&missing, &plan.dsh_dir).is_none() {
-            return Ok(());
-        }
+/// The DSH plugins' rows as their one process loads them (the session
+/// log's given its folder in `home`), with what its launch sets: every DSH
+/// plugin's, or — `check`'s look at one alone — yobuild's own rows and
+/// `only`'s. `None` without DSH plugins.
+pub(crate) fn dsh_start(
+    plan: &plugins::Plan,
+    home: Option<&DshHome>,
+    only: Option<&str>,
+) -> Result<Option<process::DshStart>, BoxError> {
+    if !plan.dsh {
+        return Ok(None);
     }
-    Err(dsh_host_refusal(&missing, &plan.dsh_dir)
-        .unwrap_or_default()
-        .into())
+    let own = only.map(|name| plugins::dsh_plugin_rows(plan, name));
+    let rows = with_session_log(plan, home)?
+        .iter()
+        .filter(|row| row.runtime_is("dsh"))
+        .filter(|row| match &own {
+            Some(own) => !row.id().starts_with("plugin:") || own.iter().any(|id| id == row.id()),
+            None => true,
+        })
+        .map(|row| serde_json::json!({ "id": row.id(), "name": row.name(), "config": row.config_json(), "host": row.id() == host::DSH_HOST_ROW }))
+        .collect();
+    Ok(Some(process::DshStart {
+        dir: plan.dsh_dir.clone(),
+        rows,
+        needs: match plan.dsh_host {
+            true => vec![(host::DSH_HOST_ROW.to_owned(), DSH_HOST_SERVICE.to_owned())],
+            false => Vec::new(),
+        },
+        env: home
+            .iter()
+            .flat_map(|home| home.env())
+            .map(|(name, value)| (name.to_string(), value.display().to_string()))
+            .collect(),
+    }))
+}
+
+/// A DSH home when the plan's DSH plugins need one: DSH's own host
+/// services, or the DSH host's session log.
+pub(crate) fn dsh_home(plan: &plugins::Plan) -> Result<Option<DshHome>, BoxError> {
+    match plan.dsh && (plan.dsh_services || plan.dsh_host) {
+        true => Ok(Some(DshHome::new()?)),
+        false => Ok(None),
+    }
+}
+
+/// Why the DSH plugins' process refused to start, from the rows it said
+/// wait and the services each injects that nobody provides: the DSH host's
+/// own row first (without it every call would run agentless, the grants
+/// unsaid), else the plugins' rows — "DSH plugins wait for services nobody
+/// provides: …", with what may help. `None` when a row waits for nothing
+/// it could name (said as the process said it).
+pub(crate) fn dsh_refusal(
+    waiting: &[(String, Vec<String>)],
+    plan: &plugins::Plan,
+    manifest: &Manifest,
+) -> Option<String> {
+    if let Some((_, missing)) = waiting.iter().find(|(id, _)| id == host::DSH_HOST_ROW) {
+        let mut missing = missing.clone();
+        missing.push(DSH_HOST_SERVICE.to_owned());
+        return dsh_host_refusal(&missing, &plan.dsh_dir);
+    }
+    let mut missing: Vec<String> = waiting
+        .iter()
+        .flat_map(|(_, m)| m.iter().cloned())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    if missing.is_empty() {
+        return None;
+    }
+    Some(dsh_missing(&missing, plan, manifest.dsh.host_services).to_string())
 }
 
 /// The DSH host's provider, `dsh-host.ts`'s `yoagent-dsh-host`.
@@ -2818,33 +2842,6 @@ pub(crate) fn dsh_host_refusal(missing: &[String], dir: &Path) -> Option<String>
         "the DSH host did not start: {why} (the DSH runtime's folder: {})",
         dir.display()
     ))
-}
-
-/// A `load` that failed because DSH plugins wait for services nobody
-/// provides (rutis says which, from what each row injects): said as the
-/// DSH check says it, with its hints. Any other failure as it is.
-fn dsh_waiting(error: BoxError, plan: &plugins::Plan, host_services: bool) -> BoxError {
-    use yoagent_rutis::rows::RowsNotRunning;
-    let Some(not_running) = error.downcast_ref::<RowsNotRunning>() else {
-        return error;
-    };
-    let dsh_rows: Vec<&str> = plan
-        .rows
-        .iter()
-        .filter(|row| row.runtime_is("dsh") && row.id().starts_with("plugin:"))
-        .map(|row| row.id())
-        .collect();
-    if !not_running
-        .rows
-        .iter()
-        .all(|row| dsh_rows.contains(&row.id.as_str()))
-    {
-        return error;
-    }
-    match unprovided(not_running) {
-        Some(missing) => dsh_missing(&missing, plan, host_services),
-        None => error,
-    }
 }
 
 /// A row that does not run, as [`unprovided_of`] reads it: its state, the
@@ -2896,6 +2893,9 @@ pub(crate) fn unprovided_of(rows: &[Waiting]) -> Option<Vec<String>> {
     (!missing.is_empty()).then_some(missing)
 }
 
+/// How a refusal for services DSH plugins wait for begins.
+pub(crate) const DSH_WAIT_FOR: &str = "DSH plugins wait for services nobody provides";
+
 /// "DSH plugins wait for services nobody provides: …", with what may help.
 fn dsh_missing(missing: &[String], plan: &plugins::Plan, host_services: bool) -> BoxError {
     let mut hints = Vec::new();
@@ -2912,11 +2912,7 @@ fn dsh_missing(missing: &[String], plan: &plugins::Plan, host_services: bool) ->
         true => String::new(),
         false => format!(" ({})", hints.join("; ")),
     };
-    format!(
-        "DSH plugins wait for services nobody provides: {}{hints}",
-        missing.join(", ")
-    )
-    .into()
+    format!("{DSH_WAIT_FOR}: {}{hints}", missing.join(", ")).into()
 }
 
 /// One look by `adapters/dsh/probe-services.ts`, in the DSH runtime
@@ -3725,6 +3721,25 @@ fn tool_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A plugin process that ended, as it is said: `plugin <name>`, or the DSH
+/// plugins' one process with the plugins that ran in it.
+fn stopped_who(manifest: &Manifest, name: &str) -> String {
+    if name != process::DSH {
+        return process::said_name(name);
+    }
+    let plugins: Vec<&str> = manifest
+        .plugins
+        .iter()
+        .filter(|p| matches!(p.kind, PluginKind::Dsh(_)))
+        .map(|p| p.name.as_str())
+        .collect();
+    format!(
+        "{} (plugins {})",
+        process::said_name(name),
+        plugins.join(", ")
+    )
 }
 
 /// What to do about a `plugin = …` process that ended.

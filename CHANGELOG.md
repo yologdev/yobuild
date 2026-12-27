@@ -75,6 +75,25 @@ next release). The DSH base is unchanged.
   `UserPromptSubmit` can block a task, `Stop` can send the agent on. A
   `PreToolUse` hook that fails denies the call. `check` lists what of
   the file is not run.
+- **DSH plugins run in one process of yobuild's own**, no longer in a
+  rutis runtime: a small Cordis host (`dsh-host.mjs`) loads the DSH base
+  and each plugin's rows as they are — no package code is changed — and
+  speaks the plugin protocol. Their dialogs reach the page and the
+  terminal UI as before, and so do the `workspace` and `wake` grants.
+  What changes: `check` starts a DSH plugin alone as `run` starts it —
+  with the DSH host when it has grants, the kept environment and the
+  sandbox — so the notes "probed without the DSH host", "not probed
+  alone" and "its probe alone gets them empty" are gone, and a plugin
+  that waits for a service is a problem on its own entry (a note when
+  another DSH plugin may provide it); a tool a DSH plugin's child plugin
+  registers is the DSH plugins' whether or not its parent injects
+  `yoagent`; a DSH plugin whose own handler would judge calls or watch a
+  run (`before_tool`, `on_event`, …) is refused at start — that is a
+  `plugin = …` of its own; a DSH row that stops during a session is "A
+  DSH plugin stopped: the row … is no longer running"; plugin time and memory name the process
+  `dsh`; one that ends is said as "the DSH plugins' process (plugins a,
+  b) stopped: …". A package the agent loads itself (`load_plugin`) runs
+  as before.
 - **A lock's `pi` set records the pi builder** it was resolved with (its
   `base`, as the `dsh` set records the DSH base). A lock that records
   another builder is refused by `--locked` ("was built by another

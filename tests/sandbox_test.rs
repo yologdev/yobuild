@@ -256,8 +256,8 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
     let note = format!("  Info: the sandbox ({tool}) confines every plugin runtime and stdio MCP server: they write only to ");
     assert_eq!(stderr.matches(&note).count(), 1, "{stderr}");
 
-    // `check`: each entry confined, the pi and DSH plugins checked together
-    // only (their probes alone would run outside the sandbox).
+    // `check`: each entry confined, and checked alone too (each is a
+    // process yobuild starts, confined as `run` starts it).
     let out = yobuild(&["check", "agent.toml", "--json"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     let report: serde_json::Value =
@@ -280,11 +280,9 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
     );
     for entry in report["entries"].as_array().unwrap() {
         assert_eq!(entry["confined"], true, "{entry}");
-        // (A pi plugin is a process yobuild starts, confined alone too.)
-        let alone = entry["ecosystem"] != "dsh";
-        assert_eq!(entry["checkedAlone"], alone, "{entry}");
+        assert_eq!(entry["checkedAlone"], true, "{entry}");
     }
-    // Loaded together; the rutis plugin alone too.
+    // Loaded alone and together.
     for name in ["pi", "dsh", "mcp"] {
         assert!(lines(name, &stderr) >= 1, "{name}");
     }

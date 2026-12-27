@@ -312,8 +312,7 @@ the person has exported is left out: every credential yoagent reads
 `API_KEY`, the agent's `api_key_env`), so a plugin cannot call a model
 outside the run's budget, and every other secret or setting
 (`GITHUB_TOKEN`, `TAVILY_API_KEY`, `AWS_PROFILE`, a plugin's own
-`PI_LENS_*` settings, `NODE_OPTIONS`). `check`'s DSH plugins
-probed alone get what is left out set empty instead. `check` and `run`
+`PI_LENS_*` settings, `NODE_OPTIONS`). `check` and `run`
 say how many variables set here are left out, naming the credentials
 among them (`check`'s agent note, `run`'s Info notice); `check --json`
 lists them all as the agent's `leftOut`, and gives each entry's

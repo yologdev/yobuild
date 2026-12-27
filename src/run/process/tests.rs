@@ -6,13 +6,16 @@ fn the_built_in_sdk_is_the_repositorys() {
     let builder = Path::new(env!("CARGO_MANIFEST_DIR")).join("builder");
     for (path, bytes) in SDK_FILES {
         // The pi builder's host is `builder/pi/`'s.
-        let from = match path.starts_with("pi/") || path.starts_with("hooks/") {
+        let from = match ["pi/", "hooks/", "dsh/"]
+            .iter()
+            .any(|own| path.starts_with(own))
+        {
             true => builder.join(path),
             false => repo.join(path),
         };
         assert_eq!(std::fs::read(from).unwrap(), *bytes, "{path}");
     }
-    for folder in ["pi", "hooks"] {
+    for folder in ["pi", "hooks", "dsh"] {
         for entry in std::fs::read_dir(builder.join(folder)).unwrap() {
             let path = format!("{folder}/{}", entry.unwrap().file_name().to_str().unwrap());
             assert!(SDK_FILES.iter().any(|(p, _)| *p == path), "{path}");

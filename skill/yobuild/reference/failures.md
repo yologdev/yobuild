@@ -134,10 +134,10 @@ environment on purpose``: grant it only when the person asks. No such note
 is not proof: ``its code was scanned in part (…)`` and ``no JavaScript or
 TypeScript code of its own was found to scan`` say the scan saw little.
 
-Not failures, though they read like one: `check`'s note `probed without
-the DSH host: its grants are not exercised alone` on a DSH plugin with
-`grants` (alone it is probed without them; the scripted run exercises
-them); its agent note `plugins and stdio MCP servers start with the kept
+Not failures, though they read like one: `check`'s note `not checked
+alone: it waits for a service another DSH plugin may provide (…)` on a
+DSH plugin that needs another one's service (they are checked
+together); its agent note `plugins and stdio MCP servers start with the kept
 environment (…)` (off unix `plugins and stdio MCP servers inherit the
 whole environment here but the credentials …`), said whenever a plugin or
 stdio server starts and a variable set here is left out; facts'
