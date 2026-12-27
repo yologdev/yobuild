@@ -988,6 +988,7 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         }
         End::UiGone(why) => {
             // Nobody is there to quit: the session would wait for ever.
+            tracing::error!("the terminal UI stopped: {why}");
             session.send(ClientMessage::Quit);
             let agent = driving.await.ok();
             (agent, None, Some(format!("the terminal UI stopped: {why}")))
@@ -2581,9 +2582,11 @@ pub(crate) fn withheld_from(
             .cloned()
             .collect()
     };
+    // (One that only draws on the page has no environment.)
     let plugins = manifest
         .plugins
         .iter()
+        .filter(|p| !matches!(p.kind, PluginKind::Ui(_)))
         .map(|p| (p.name.clone(), lost(&|name| p.grants.passes(name))));
     let servers = manifest.mcp.iter().filter_map(|s| match &s.transport {
         Transport::Stdio { env, .. } => {

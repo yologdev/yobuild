@@ -1407,7 +1407,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
             install_scripts: Vec::new(),
             grants: plugin.grants.said(),
             environment: environment(&plugin.name),
-            confined: manifest.sandbox.is_some(),
+            confined: manifest.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         });
     }

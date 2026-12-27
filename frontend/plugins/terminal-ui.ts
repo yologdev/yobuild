@@ -1,11 +1,11 @@
 // A terminal frontend built from pi's UI library (pi-tui), on the
 // `yobuild::frontend` protocol: a program yobuild starts in its terminal
 // (`src/frontend/terminal.rs`). It joins the session over the WebSocket the
-// page uses too (`YOBUILD_UI_URL`, the address with its token), renders what
-// arrives, and sends what the user types. Plugins' questions (`uiRequest`)
-// are answered in the editor.
+// page uses too (its address, with its token, handed over on descriptor 3),
+// renders what arrives, and sends what the user types. Plugins' questions
+// (`uiRequest`) are answered in the editor.
 //
-// `YOBUILD_UI_DEMO` runs that prompt headless — rendered into memory, the
+// Handed a `demo` prompt, it runs that headless — rendered into memory, the
 // screen printed when the run ends — instead of reading the keyboard.
 // The keyboard is stdin when it is a terminal, otherwise /dev/tty (macOS /
 // Linux). It must stay in the terminal's process group: in a group of its
@@ -364,7 +364,21 @@ const ui = {
 }
 
 // The session: one WebSocket, the protocol's messages as JSON text.
-const url = process.env.YOBUILD_UI_URL
+// yobuild hands the address over on a pipe of this program's own (fd 3,
+// `{url, demo}`), not in the environment, which other processes can read:
+// whoever has it answers the session's questions. (Off unix, the
+// environment.)
+const handed = ((): { url?: string; demo?: string | null } => {
+  if (process.platform === 'win32') return { url: process.env.YOBUILD_UI_URL, demo: process.env.YOBUILD_UI_DEMO }
+  try {
+    const start = JSON.parse(fs.readFileSync(3, 'utf8'))
+    fs.closeSync(3)
+    return start
+  } catch {
+    return {}
+  }
+})()
+const url = handed.url
 if (!url) {
   process.stderr.write('yobuild starts the terminal UI itself (`yobuild run` on a manifest with `terminal = true`)\n')
   process.exit(2)
@@ -412,5 +426,27 @@ ui.start(
       socket.close()
     },
   },
-  process.env.YOBUILD_UI_DEMO,
+  handed.demo ?? undefined,
 )
+// Told to leave (yobuild stopping it), or failing: the terminal restored
+// first — pi-tui holds it raw.
+const restore = () => {
+  try {
+    client?.closed()
+  } catch {
+    // Nothing more to restore it with.
+  }
+}
+for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
+  process.on(signal, () => {
+    restore()
+    process.exit(signal === 'SIGTERM' ? 143 : 129)
+  })
+}
+for (const failure of ['uncaughtException', 'unhandledRejection'] as const) {
+  process.on(failure, (error) => {
+    restore()
+    process.stderr.write(`yobuild: the terminal UI failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
+    process.exit(1)
+  })
+}

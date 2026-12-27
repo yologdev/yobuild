@@ -165,7 +165,7 @@ price`").
   Or one of yobuild's own, `rutis = "yobuild:todo-plan"` or
   `"yobuild:search-links"` (`parts.md`): modules the page loads, built
   in — nothing is installed or started for them, and they take no
-  `runtime`, `allow`, `policy`, `grants` or `config`.
+  `allow`, `policy`, `grants` or `config`.
 - `plugin = "<path>"` (`./`, `../` or `/`): a yoagent plugin — a local
   program that runs as a process of its own and speaks the plugin
   protocol on its standard input and output (`parts.md`, "A plugin of

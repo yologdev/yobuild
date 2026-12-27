@@ -6573,8 +6573,10 @@ in the SDKs (an idle plugin cannot wake the agent), tool progress.
   that yobuild starts in its own terminal and process group (it reads
   the keyboard). It joins the session the way the page does: yobuild
   serves the frontend's WebSocket on this machine, on a port of its own,
-  and hands the program the address with its token
-  (`YOBUILD_UI_URL`). One protocol, one implementation of it, no
+  and hands the program the address with its token on a pipe only that
+  program inherits (descriptor 3) — not in its environment, which every
+  process of the same user can read, a plugin or MCP server among them:
+  whoever has the address can answer the gate's questions. One protocol, one implementation of it, no
   plugin host under the UI. It gets the kept environment and pi-tui's
   settings, and is not in the sandbox, as before. It leaves when the
   session tells it `closed`; yobuild waits for that before it writes its
