@@ -22,6 +22,7 @@ pub(crate) mod measure;
 pub(crate) mod oauth;
 pub mod plugin_log;
 pub(crate) mod plugins;
+pub(crate) mod process;
 pub(crate) mod script;
 pub(crate) mod serve;
 pub(crate) mod spend;
@@ -147,7 +148,15 @@ impl Default for Layout {
 pub(crate) fn needs_node(manifest: &Manifest, terminal: bool) -> bool {
     terminal
         || manifest.extend.as_ref().is_some_and(|e| e.asks_npm())
-        || !manifest.plugins.is_empty()
+        // A `plugin = …` process only when Node starts it (a `.ts` one
+        // needs the Node yobuild asks for): Python's and a program's own
+        // start are said as they start.
+        || manifest.plugins.iter().any(|p| match &p.kind {
+            PluginKind::Process { path } => {
+                crate::manifest::Program::of(path) == crate::manifest::Program::Node
+            }
+            _ => true,
+        })
         || manifest.mcp.iter().any(|s| {
             matches!(
                 &s.transport,
@@ -399,6 +408,7 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         runtimes,
         gate: judge,
         dsh_home: _dsh_home,
+        mut processes,
     } = stops
         .until(start(
             root,
@@ -410,6 +420,7 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
             &cwd,
             scratch.as_ref(),
             once,
+            home.as_deref(),
         ))
         .await?;
     let plan = &checked.plan;
@@ -528,23 +539,39 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         loaded.set_late(extension.late_tools());
         // A plugin that is the approval policy: no run goes on unguarded —
         // without a policy plugin up, every call is denied.
-        match manifest.plugins.iter().any(|p| p.policy) {
+        // (A `plugin = …` process that is the policy is an extension of
+        // its own, whose checks refuse when it cannot answer.)
+        let bridged =
+            |p: &crate::manifest::Plugin| p.policy && !matches!(p.kind, PluginKind::Process { .. });
+        match manifest.plugins.iter().any(bridged) {
             true => extension
                 .require_policy()
                 .with_policy_timeout(Some(UI_TIMEOUT + Duration::from_secs(30))),
             false => extension,
         }
     });
+    // Each `plugin = …` process, an extension of its own, in the
+    // manifest's order: after the rutis bridge, before the gate.
+    for extension in processes.extensions() {
+        agent = agent.with_extension(extension);
+    }
     let adapters = Adapters {
         pi: plan.pi_handler.clone(),
         dsh: plan.dsh_handler.clone(),
     };
-    let other_owner = other_owner(&manifest, plan, bridge.registry().clone(), adapters.clone());
+    let other_owner = other_owner(
+        &manifest,
+        plan,
+        bridge.registry().clone(),
+        adapters.clone(),
+        processes.offered(),
+    );
     let offered = offered_check(
         bridge.registry().clone(),
         offerers(&manifest, plan),
         adapters,
         own,
+        processes.offered(),
     );
     let asked = {
         let loaded = loaded.clone();
@@ -593,14 +620,16 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         agent = agent.with_extension(budget);
     }
     // Last: each run's plugin time and the runtimes' memory (design §9).
-    if !runtimes.is_empty() {
+    if !runtimes.is_empty() || !processes.is_empty() {
         let registry = bridge.registry().clone();
         let say = (options_measure || once).then(|| session.clone());
         let names = vec![
             (plan.pi_handler.clone(), "pi-extensions".to_owned()),
             (plan.dsh_handler.clone(), "dsh-tools".to_owned()),
         ];
-        agent = agent.with_extension(measure::Measure::new(say, registry, runtimes, names));
+        agent = agent.with_extension(
+            measure::Measure::new(say, registry, runtimes, names).with_plugins(processes.plugins()),
+        );
     }
     // Last of all, in a scripted run: each call's `expect`, checked against
     // the result the model sees.
@@ -868,6 +897,16 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
                     tracing::error!("{who} stopped: {why}");
                     session.notice(NoticeLevel::Error, format!("{who} stopped: {why}"));
                 }
+                // A `plugin = …` process gone: said once. Its checks refuse
+                // from then on (a policy's every call).
+                for (plugin, why) in processes.stopped() {
+                    let stopped = format!("plugin {plugin} stopped: {why}");
+                    tracing::error!("{stopped}");
+                    session.notice(NoticeLevel::Error, format!("A plugin stopped: {stopped}"));
+                    // Fixed words: its reason holds the plugin's own output,
+                    // which no hint is looked up by.
+                    session.notice(NoticeLevel::Info, format!("What to do: {PROCESS_STOPPED}."));
+                }
                 // The host is `load_plugin`'s while it starts a package (up
                 // to a minute or so): what needs it is looked at a later
                 // tick — the terminal UI's end among it.
@@ -993,6 +1032,14 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     }
     let kept = loaded.kept();
     loaded.close().await;
+    // The manifest's plugin processes: one that ended since the last look
+    // (a `--once` run quits at its run's end) is said here, then each is
+    // told to exit, and killed.
+    for (plugin, why) in processes.stopped() {
+        tracing::error!("plugin {plugin} stopped: {why}");
+        eprintln!("yobuild: plugin {plugin} stopped: {why}");
+    }
+    processes.close().await;
     ended.loaded = (!kept.is_empty()).then(|| load::kept_text(&kept, &files));
     if let (Some(_), Some(text)) = (&failure, &ended.loaded) {
         eprintln!("{text}");
@@ -1088,6 +1135,9 @@ enum Offerer {
     Pi(Vec<PathBuf>),
     Dsh(Vec<String>),
     Rutis(String),
+    /// A `plugin = …` process, by its manifest name: its tools are not the
+    /// bridge's (`process::Offered` knows who offered them).
+    Process(String),
 }
 
 /// The adapters' rows (`run/plugins.rs`).
@@ -1118,6 +1168,7 @@ impl Offerer {
                     || rows.iter().any(|row| row == owner.owner())
             }
             Offerer::Rutis(row) => owner.owner() == row,
+            Offerer::Process(_) => false,
         }
     }
 }
@@ -1134,6 +1185,7 @@ fn offerer(plugin: &crate::manifest::Plugin, plan: &plugins::Plan) -> Offerer {
         ),
         PluginKind::Dsh(_) => Offerer::Dsh(plugins::dsh_plugin_rows(plan, &plugin.name)),
         PluginKind::Rutis { .. } => Offerer::Rutis(plugins::row_id(&plugin.name)),
+        PluginKind::Process { .. } => Offerer::Process(plugin.name.clone()),
     }
 }
 
@@ -1158,16 +1210,22 @@ fn offered_check(
     offerers: HashMap<String, Vec<Offerer>>,
     adapters: Adapters,
     own: HashSet<String>,
+    processes: Arc<process::Offered>,
 ) -> OfferedCheck {
     Arc::new(move |run: &str, tool: &str| {
         if own.contains(tool) {
             return false;
         }
-        let (Some(owner), Some(allowed)) = (registry.offered_by(run, tool), offerers.get(tool))
-        else {
+        let Some(allowed) = offerers.get(tool) else {
             return false;
         };
-        allowed.iter().any(|o| o.offers(&owner, &adapters))
+        // The bridge's extension comes first: on a clash yoagent keeps its
+        // tool, not a plugin process's.
+        match (registry.offered_by(run, tool), processes.by(run, tool)) {
+            (Some(owner), _) => allowed.iter().any(|o| o.offers(&owner, &adapters)),
+            (None, Some(plugin)) => allowed.contains(&Offerer::Process(plugin)),
+            (None, None) => false,
+        }
     })
 }
 
@@ -1179,10 +1237,17 @@ fn other_owner(
     plan: &plugins::Plan,
     registry: Arc<yoagent_rutis::registry::Registry>,
     adapters: Adapters,
+    processes: Arc<process::Offered>,
 ) -> allowed::OtherOwner {
     let offerers = offerers(manifest, plan);
     Arc::new(move |run: &str, _plugin: &str, tool: &str| {
-        let owner = registry.offered_by(run, tool)?;
+        let Some(owner) = registry.offered_by(run, tool) else {
+            let plugin = processes.by(run, tool)?;
+            let accepted = offerers
+                .get(tool)
+                .is_some_and(|all| all.contains(&Offerer::Process(plugin.clone())));
+            return (!accepted).then(|| process::label(&plugin));
+        };
         let accepted = offerers
             .get(tool)
             .is_some_and(|all| all.iter().any(|o| o.offers(&owner, &adapters)));
@@ -1424,6 +1489,8 @@ struct Started {
     /// DSH's home with its host services, while the `dsh` runtime uses it
     /// (a private one is removed when dropped).
     dsh_home: Option<DshHome>,
+    /// The manifest's `plugin = …` entries, each a process.
+    processes: process::Processes,
 }
 
 /// The plugins started as `run` starts them: the bridge, the frontend's
@@ -1442,22 +1509,21 @@ async fn start(
     cwd: &Path,
     scratch: Option<&Scratch>,
     once: bool,
+    home: Option<&Path>,
 ) -> Result<Started, BoxError> {
     let bridge = RutisBridge::install(root)?;
     services::provide(root, session)?;
     // The host services (design §12): granted per plugin, refusing the rest.
     let judge = gate(manifest, session, cwd, scratch);
-    host::provide(
-        root,
-        host::Host::new(
-            session.clone(),
-            manifest,
-            cwd,
-            judge.clone(),
-            once,
-            &plan.pi_names(),
-        ),
-    )?;
+    let services = Arc::new(host::Host::new(
+        session.clone(),
+        manifest,
+        cwd,
+        judge.clone(),
+        once,
+        &plan.pi_names(),
+    ));
+    host::provide(root, services.clone())?;
     // `ask_owner`, the tool and (for plugins) the host service: one
     // numbering. Before the plugins start: one may use it as it loads. The
     // service is there either way, refusing without the built-in, so a
@@ -1550,6 +1616,16 @@ async fn start(
     if plan.dsh_host {
         dsh_host_started(&mut host, plan).await?;
     }
+    // The `plugin = …` processes, last: each is taken into use as it
+    // starts, so nothing else waits on them.
+    let processes = process::Processes::start(process::Starting {
+        manifest,
+        sandbox: plan.sandbox.as_deref(),
+        host: services,
+        ask_owner: ask_owner.clone(),
+        home,
+    })
+    .await?;
     Ok(Started {
         bridge,
         host,
@@ -1557,6 +1633,7 @@ async fn start(
         runtimes,
         gate: judge,
         dsh_home,
+        processes,
     })
 }
 
@@ -3330,8 +3407,21 @@ fn without(
     env: &HashMap<String, String>,
     withheld: &[String],
 ) -> Result<StdioCommand, BoxError> {
+    without_passing(command, args, env, withheld, &|_| false)
+}
+
+/// [`without`] for a plugin's process (`run/process.rs`), which also keeps
+/// the names its `env` grant `passes`.
+#[cfg(unix)]
+pub(crate) fn without_passing(
+    command: &Path,
+    args: &[String],
+    env: &HashMap<String, String>,
+    withheld: &[String],
+    passes: &dyn Fn(&str) -> bool,
+) -> Result<StdioCommand, BoxError> {
     let vars = std::env::vars_os().map(|(k, _)| k);
-    without_from(command, args, env, withheld, vars)
+    without_from(command, args, env, withheld, vars, passes)
 }
 
 /// [`without`] with `vars` as this process's environment's names. yoagent's
@@ -3345,8 +3435,12 @@ fn without_from(
     env: &HashMap<String, String>,
     withheld: &[String],
     vars: impl IntoIterator<Item = std::ffi::OsString>,
+    passes: &dyn Fn(&str) -> bool,
 ) -> Result<StdioCommand, BoxError> {
-    let set_here = |name: &std::ffi::OsStr| name.to_str().is_some_and(|n| env.contains_key(n));
+    let set_here = |name: &std::ffi::OsStr| {
+        name.to_str()
+            .is_some_and(|n| env.contains_key(n) || passes(n))
+    };
     let names: Vec<std::ffi::OsString> = withheld
         .iter()
         .filter(|name| !env.contains_key(*name))
@@ -3411,6 +3505,20 @@ fn without(
     args: &[String],
     env: &HashMap<String, String>,
     withheld: &[String],
+) -> Result<StdioCommand, BoxError> {
+    without_passing(command, args, env, withheld, &|_| false)
+}
+
+/// [`without`]: a plugin's `env` grant changes nothing here, where only
+/// the withheld credentials are set empty (its caller leaves out those the
+/// grant names).
+#[cfg(not(unix))]
+pub(crate) fn without_passing(
+    command: &Path,
+    args: &[String],
+    env: &HashMap<String, String>,
+    withheld: &[String],
+    _passes: &dyn Fn(&str) -> bool,
 ) -> Result<StdioCommand, BoxError> {
     let mut env = env.clone();
     for name in withheld {
@@ -3562,6 +3670,9 @@ fn tool_name(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
+
+/// What to do about a `plugin = …` process that ended.
+const PROCESS_STOPPED: &str = "the plugin's process ended, and a plugin is not started again: its reason says why (its last output); fix it and start the agent again — until then its hooks refuse what they are asked about";
 
 /// The program an installed package runs: its `bin` — the one named `bin`
 /// when it has several (a single `bin` is named after the package).
@@ -4172,6 +4283,7 @@ mod tests {
             offerers,
             adapters,
             ["web_fetch".to_owned()].into(),
+            Arc::default(),
         );
         assert!(!check("run-1", "web_fetch"), "the agent's own name");
         assert!(!check("run-1", "other"), "offered by nobody");
@@ -4447,7 +4559,8 @@ mod tests {
         ]
         .map(std::ffi::OsString::from);
         let withheld = ["OPENAI_API_KEY".to_owned()];
-        let (program, argv, _) = super::without_from(&script, &[], &env, &withheld, vars).unwrap();
+        let (program, argv, _) =
+            super::without_from(&script, &[], &env, &withheld, vars, &|_| false).unwrap();
         assert_eq!(program, "/usr/bin/env");
         let script = script.display().to_string();
         assert_eq!(
@@ -4466,7 +4579,7 @@ mod tests {
         // A name to take out that is not UTF-8 refuses the start.
         use std::os::unix::ffi::OsStringExt;
         let odd = std::ffi::OsString::from_vec(b"BAD\xffNAME".to_vec());
-        let error = super::without_from(Path::new(&script), &[], &env, &[], [odd])
+        let error = super::without_from(Path::new(&script), &[], &env, &[], [odd], &|_| false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("has a name that is not UTF-8"), "{error}");
@@ -4565,6 +4678,10 @@ mod tests {
             &m("[[mcp]]\nname = \"h\"\nurl = \"https://mcp.example/\"\n"),
             false
         ));
+        // A plugin process: only one Node starts.
+        assert!(needs_node(&m("[[plugin]]\nplugin = \"./p.ts\"\n"), false));
+        assert!(!needs_node(&m("[[plugin]]\nplugin = \"./p.py\"\n"), false));
+        assert!(!needs_node(&m("[[plugin]]\nplugin = \"./p\"\n"), false));
     }
 
     /// The one environment note: on unix the count of what one or more

@@ -10,6 +10,21 @@ locks it again (commit the new lock).
 yobuild moves to current yoagent (0.28.4, from its repository until its
 next release). The DSH base is unchanged.
 
+- **`plugin = "./file"`**, a new kind of `[[plugin]]`: a yoagent plugin
+  (the new `yoagent-plugins` crate) — one local program that runs as a
+  process of its own and speaks the plugin protocol on its standard
+  input and output. Started by its name (`node` for `.js`/`.mjs`/`.ts`,
+  `python3` for `.py`, else the file itself), with yobuild's copy of the
+  Node and Python SDKs importable and nothing to install. It offers
+  tools and hooks (`policy = true` for a `beforeTool` that is the
+  approval policy), takes `allow`, `config` and the `workspace`,
+  `trust`, `model`, `wake` and `env` grants, and calls yobuild through
+  host functions it is granted by name (`workspace.cwd`, `session.wake`,
+  `approval.ask`, `ask_owner.ask`, …). It gets the kept environment and
+  the sandbox as every plugin does. `check` starts it alone and with
+  the agent. pi, DSH and rutis plugins run as before.
+- **`check --json`'s report is version 7:** an entry's `ecosystem` may
+  be `plugin`.
 - **Prices.** yoagent bundles no prices since 0.28. yobuild now carries
   its own table (every model yoagent has a preset for, and DeepSeek's and
   Meta's), which a manifest's `budget_usd` is checked against, offline.

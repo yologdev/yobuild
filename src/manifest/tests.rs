@@ -324,11 +324,11 @@ fn only_registry_packages_with_npm_names() {
 fn a_plugin_names_one_ecosystem_and_a_rutis_one_its_runtime() {
     assert_eq!(
         error(&with("[[plugin]]\npi = \"a@1.0.0\"\ndsh = \"b@1.0.0\"\n")),
-        "6:7: a [[plugin]] names exactly one of pi, dsh or rutis"
+        "6:7: a [[plugin]] names exactly one of pi, dsh, rutis or plugin"
     );
     assert_eq!(
         error(&with("[[plugin]]\nconfig = {}\n")),
-        "4:1: a [[plugin]] names exactly one of pi, dsh or rutis"
+        "4:1: a [[plugin]] names exactly one of pi, dsh, rutis or plugin"
     );
     assert_eq!(
         error(&with("[[plugin]]\nrutis = \"./x.ts\"\n")),
@@ -1200,6 +1200,67 @@ fn a_models_limits_are_known_from_a_preset_or_a_provider_that_carries_them() {
         config_of("openai/gpt-6.2-sol").api,
         yoagent::provider::ApiProtocol::OpenAiResponses
     );
+}
+
+#[test]
+fn a_plugin_is_a_local_program_started_by_its_name() {
+    let plugin = |rest: &str| format!("{MINIMAL}[[plugin]]\n{rest}");
+    let m = read(&plugin(
+        "plugin = \"./tools/guard.mjs\"\npolicy = true\nallow = [\"look\"]\nconfig = { level = 2 }\ngrants = { workspace = true, trust = true, model = \"info\", wake = true, env = [\"GUARD_HOME\"] }\n",
+    ))
+    .unwrap();
+    let p = &m.plugins[0];
+    assert_eq!(p.name, "guard");
+    let PluginKind::Process { path } = &p.kind else {
+        panic!("{:?}", p.kind)
+    };
+    assert_eq!(path, &m.dir.join("tools/guard.mjs"));
+    assert!(p.policy && p.allow == ["look"] && p.builtin.is_none());
+    assert_eq!(
+        p.grants.names(),
+        ["workspace", "trust", "model", "wake", "env"]
+    );
+    assert_eq!(p.config.as_ref().unwrap()["level"], 2);
+    // How it starts goes by its name.
+    for (file, program) in [
+        ("a.mjs", Program::Node),
+        ("a.ts", Program::Node),
+        ("a.py", Program::Python),
+        ("a", Program::Itself),
+        ("a.sh", Program::Itself),
+    ] {
+        assert_eq!(Program::of(Path::new(file)), program, "{file}");
+    }
+    // Refused: what is not a path, yobuild's own names, another key beside
+    // it, a pi extension's grant, a runtime.
+    assert_eq!(
+        error(&plugin("plugin = \"guard@1.0.0\"\n")),
+        "5:10: \"guard@1.0.0\": a plugin is a local program (`./plugin.mjs`, `./plugin.py`, an executable): its path begins with ./, ../ or /"
+    );
+    assert_eq!(
+        error(&plugin("plugin = \"yobuild:todo-plan\"\n")),
+        "5:10: \"yobuild:todo-plan\": yobuild's own plugins are named by `rutis`, `pi` or `dsh`"
+    );
+    assert_eq!(
+        error(&plugin("plugin = \"./a.mjs\"\npi = \"./b.ts\"\n")),
+        "5:10: a [[plugin]] names exactly one of pi, dsh, rutis or plugin"
+    );
+    assert_eq!(
+        error(&plugin(
+            "plugin = \"./a.mjs\"\ngrants = { exec = \"gate\" }\n"
+        )),
+        "6:19: exec is for a pi extension (`pi.exec`)"
+    );
+    assert_eq!(
+        error(&plugin("plugin = \"./a.mjs\"\nruntime = \"node\"\n")),
+        "5:10: runtime is for a rutis plugin"
+    );
+    // Its name is unique among plugins, as any.
+    assert!(error(&format!(
+        "{}[[plugin]]\nplugin = \"./other/a.mjs\"\n",
+        plugin("plugin = \"./a.mjs\"\n")
+    ))
+    .contains("a"));
 }
 
 #[test]

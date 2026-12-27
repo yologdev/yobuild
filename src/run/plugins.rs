@@ -466,6 +466,8 @@ pub(crate) fn plan(
                 plan.dsh_peers.extend(peers);
                 dsh_rows.extend(rows);
             }
+            // A process of its own (`run/process.rs`): no row, no runtime.
+            PluginKind::Process { .. } => {}
             PluginKind::Rutis { path, runtime, .. } => {
                 if *runtime != Runtime::Node {
                     return Err(failed(

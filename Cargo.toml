@@ -21,6 +21,7 @@ categories = ["command-line-utilities", "development-tools"]
 include = [
     "/src/**/*.rs",
     "/src/prices.json",
+    "/sdk/**",
     "/frontend/web/index.html",
     "/frontend/web/app.js",
     "/frontend/web/lib.js",
@@ -69,6 +70,10 @@ tempfile = "3"
 # agent's plugins) must match, as only neighbouring rutis releases talk to
 # each other.
 yoagent = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }
+# The plugins a manifest names by `plugin = "./file"`: one process and one
+# yoagent `Extension` each. Unreleased: from yoagent's repository, at the
+# commit yoagent itself is taken at.
+yoagent-plugins = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }
 yoagent-rutis = { version = "0.14", features = ["node", "loader", "probe", "embedded-adapters"] }
 rutis = "0.20.0"
 rutis-bridge = { version = "0.20.0", default-features = false }

@@ -6487,3 +6487,85 @@ node delegating a task (yo's M3). A CLI mode, not a library entry point
    Decided with yo (2026-11-04); its wire format waits for yo's M3.
 5. The API under `/api/runs`, not `/runs`, which the page's past runs
    already hold (2026-11-04).
+
+## 19. Plugins on yoagent-plugins (started 2026-12-27)
+
+yoagent has a plugin crate of its own, `yoagent-plugins`: one plugin is
+one yoagent `Extension`, outside the agent's process, speaking a small
+request/reply protocol. yobuild moves to it from the rutis bridge
+(yoagent-rutis, rutis-host, rutis-loader), in steps, each keeping every
+existing test passing:
+
+- **A.** Current yoagent, and yobuild's own prices (§3, "A budget needs a
+  price"). Done.
+- **B.** A new kind of `[[plugin]]`, `plugin = "./file"` (below). Done:
+  additive, the rutis path untouched.
+- **C.** The frontend off rutis: the terminal UI a plain child process on
+  the frontend protocol, `yobuild:todo-plan` and `yobuild:search-links`
+  as what they are, a browser module each.
+- **D.** pi packages as a build step: the pi adapter runs inside
+  yobuild's builder as a shim, one process per pi plugin, the lock
+  recording the package's and the builder's hash.
+- **E.** What converts exactly: a package's skills and MCP entries
+  copied; one adapter plugin that runs other agents' hook scripts.
+- **F.** DSH: a two-day test of a Cordis host bundled with a DSH plugin
+  decides between supporting DSH code that way and ending it (skills
+  and MCP entries kept either way).
+- **G.** rutis removed: `rutis = "./file.ts"` refused with how to port
+  it, `run` without a rutis root.
+
+### `plugin = "./file"` (`src/run/process.rs`)
+
+- **One process each**, started by the file's name: `node` (`.js`,
+  `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`), `python3` (`.py`), else the
+  file itself. In the agent's folder, a process group of its own, with
+  the kept environment and its `env` grant (§12 "Step 5") through the
+  same `env -u` wrapper as a stdio server, inside the sandbox when there
+  is one (§17).
+- **The SDK comes with yobuild** (`sdk/`, copies of yoagent-plugins'
+  Node and Python SDKs, built in and written to
+  `<home>/runtime/sdk/<hash>/`): Node is started with `--import
+  register.mjs`, whose resolve hook answers `yoagent-plugin` when the
+  plugin's own package has none; Python gets the folder on `PYTHONPATH`.
+  Neither SDK is published yet; nothing is installed either way.
+- **One extension each**, after the bridge's and before the gate, in the
+  manifest's order, named `plugin:<name>` (the manifest's name, not what
+  the plugin calls itself). The library's rules hold: a hook that fails
+  or does not answer denies what it was asked about. `policy = true`
+  needs a `beforeTool` hook (refused at start otherwise) and gives it
+  the owner's time to answer.
+- **Host functions, granted by name** (the plugin is told them as it
+  starts and can call no other), each answering `{ value }`: `config`,
+  `workspace.trusted`, `session.info`, `approval.judge`, `approval.ask`
+  for every plugin; `workspace.cwd` with `workspace`, `session.model`
+  with `model`, `session.wake` with `wake`, `ask_owner.ask` with the
+  built-in. Each is its own value per plugin, so who calls is the plugin
+  it was granted to; they answer through the host services of §12 as
+  that plugin's row, so the words and limits are the same.
+- **Whose tool is whose** (§2, Allowed tools): yobuild's extension
+  around each plugin records the tools it offered each run; an `allow`
+  frees a name only when the plugin that offered it (the first, in the
+  manifest's order, after the bridge's) is the one allowing it.
+- **Tool names** are checked as it starts (and each run, for those it
+  names per run): what a model can take, and no `__` — a name shaped as
+  an MCP server's is its server's, whose `allow` frees it by name.
+- **Stopped**: a plugin whose process ends is said once ("A plugin
+  stopped: plugin x stopped: …", with fixed words on what to do; one
+  that ended after the last look, on stderr at the end). It is not
+  started again: its `beforeTool` denies, its `input` rejects, its
+  `beforeModel` fails the run from then on.
+- **Time to answer**: the library's 30 s a hook, but a policy's
+  `beforeTool`, which has the owner's time — so `approval.ask` from
+  another plugin's hook is cut short at 30 s (from a tool: 5 minutes).
+- **Node** is checked (22.19+, as yobuild's own runtimes) when a plugin
+  is started by it.
+- **`check`** starts each alone (its tools, hooks) and with the agent
+  (`ecosystem: "plugin"`, report version 7); `--static` looks at the
+  file only.
+
+Not there yet, asked of yoagent-plugins: the process id of a plugin
+(its memory under `--measure` is not said), a host-given name on its log
+lines and in its denials (both carry the name the plugin gives itself;
+its log lines are not yet read into notices), the SDK files exposed by the crate, a host call outside a request
+in the SDKs (an idle plugin cannot wake the agent), tool progress.
+

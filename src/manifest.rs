@@ -548,6 +548,34 @@ pub enum PluginKind {
     /// of yobuild's own (`Plugin::builtin`; Node), its `path` empty until
     /// `run`/`check` resolve it ([`Manifest::with_builtins`]).
     Rutis { path: PathBuf, runtime: Runtime },
+    /// A yoagent plugin (`yoagent-plugins`): a local program that speaks
+    /// the plugin protocol on its standard input and output, started as a
+    /// process of its own. How it is run goes by the file's name
+    /// ([`Program::of`]).
+    Process { path: PathBuf },
+}
+
+/// How a `plugin = "./file"` is started, by the file's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Program {
+    /// `node <file>` (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`).
+    Node,
+    /// `python3 <file>` (`.py`).
+    Python,
+    /// The file itself: an executable.
+    Itself,
+}
+
+impl Program {
+    /// How `path` is started.
+    pub fn of(path: &Path) -> Program {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts") => Program::Node,
+            Some("py") => Program::Python,
+            _ => Program::Itself,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1041,6 +1069,7 @@ struct RawPlugin {
     pi: Option<Spanned<String>>,
     dsh: Option<Spanned<String>>,
     rutis: Option<Spanned<String>>,
+    plugin: Option<Spanned<String>>,
     runtime: Option<Runtime>,
     config: Option<Spanned<toml::Value>>,
     allow: Option<Spanned<Vec<Spanned<String>>>>,
@@ -1173,7 +1202,7 @@ impl Manifest {
             match &mut plugin.kind {
                 PluginKind::Pi(source) => *source = Source::Path(file(name)?),
                 PluginKind::Rutis { path, .. } => *path = file(name)?,
-                PluginKind::Dsh(_) => {}
+                PluginKind::Dsh(_) | PluginKind::Process { .. } => {}
             }
         }
         Ok(self)
@@ -1312,7 +1341,7 @@ impl Manifest {
             match &plugin.kind {
                 PluginKind::Pi(source) => pinned("pi", source, span.clone()).map_err(located)?,
                 PluginKind::Dsh(source) => pinned("dsh", source, span.clone()).map_err(located)?,
-                PluginKind::Rutis { .. } => {}
+                PluginKind::Rutis { .. } | PluginKind::Process { .. } => {}
             }
             // pi's adapter has one model for every extension: `model` on
             // every pi plugin or none (the one rule).
@@ -1949,7 +1978,7 @@ fn plugin(
     dir: &Path,
     credentials: &[String],
 ) -> Result<(Plugin, Range<usize>), Located> {
-    let given: Vec<&Spanned<String>> = [&raw.pi, &raw.dsh, &raw.rutis]
+    let given: Vec<&Spanned<String>> = [&raw.pi, &raw.dsh, &raw.rutis, &raw.plugin]
         .into_iter()
         .flatten()
         .collect();
@@ -1957,7 +1986,7 @@ fn plugin(
         let span = given.get(1).map_or(table, |s| s.span());
         return Err((
             span,
-            "a [[plugin]] names exactly one of pi, dsh or rutis".into(),
+            "a [[plugin]] names exactly one of pi, dsh, rutis or plugin".into(),
         ));
     };
     let span = spec.span();
@@ -1979,7 +2008,22 @@ fn plugin(
         },
     };
     let builtin = spec.get_ref().strip_prefix("yobuild:").map(str::to_owned);
-    let kind = if let Some(rutis) = &raw.rutis {
+    let kind = if let Some(file) = &raw.plugin {
+        let text = file.get_ref();
+        if text.starts_with("yobuild:") {
+            let m = format!("{text:?}: yobuild's own plugins are named by `rutis`, `pi` or `dsh`");
+            return Err((span, m));
+        }
+        if !["./", "../", "/"].iter().any(|p| text.starts_with(p)) {
+            let m = format!(
+                "{text:?}: a plugin is a local program (`./plugin.mjs`, `./plugin.py`, an executable): its path begins with ./, ../ or /"
+            );
+            return Err((span, m));
+        }
+        PluginKind::Process {
+            path: normal(&dir.join(text)),
+        }
+    } else if let Some(rutis) = &raw.rutis {
         let text = rutis.get_ref();
         if let Some(name) = text.strip_prefix("yobuild:") {
             builtin_of(name, "rutis").map_err(|m| (span.clone(), m))?;
@@ -2030,7 +2074,7 @@ fn plugin(
             let name = match (&builtin, &kind) {
                 (Some(name), _) => name.clone(),
                 (None, PluginKind::Pi(s) | PluginKind::Dsh(s)) => default_name(s),
-                (None, PluginKind::Rutis { path, .. }) => stem(path),
+                (None, PluginKind::Rutis { path, .. } | PluginKind::Process { path }) => stem(path),
             };
             (name, span)
         }

@@ -1450,7 +1450,7 @@ fn check_says_what_run_would_refuse() {
     assert_eq!(code, Some(1), "{out}");
     // As JSON: the problem and its fix.
     let report: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(report["version"], 6);
+    assert_eq!(report["version"], 7);
     assert_eq!(report["agent"]["together"], "refused");
     let problem = &report["agent"]["problems"][0];
     assert!(
@@ -3091,7 +3091,7 @@ args = ["."]
     let (code, stdout, stderr) = static_check(&["--json"]);
     assert_eq!(code, Some(1), "{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(report["version"], 6);
+    assert_eq!(report["version"], 7);
     assert_eq!(report["static"], true);
     assert_eq!(report["ok"], false);
     let problems = report["entries"][0]["problems"].to_string();

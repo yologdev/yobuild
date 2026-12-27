@@ -26,9 +26,20 @@ pub(crate) struct Measure {
     /// Handler names to say otherwise: the adapters' per-process names as
     /// their usual ones (`pi-extensions-<uuid>` → `pi-extensions`).
     names: Arc<Vec<(String, String)>>,
+    /// The `plugin = …` processes, each with its label.
+    plugins: Arc<Vec<(String, yoagent_plugins::Plugin)>>,
 }
 
 impl Measure {
+    /// Also the time of these plugin processes (loading's taken away).
+    pub(crate) fn with_plugins(mut self, plugins: Vec<(String, yoagent_plugins::Plugin)>) -> Self {
+        for (_, plugin) in &plugins {
+            plugin.take_timings();
+        }
+        self.plugins = Arc::new(plugins);
+        self
+    }
+
     /// `session`: say it there (a notice); `None`: in the log.
     pub(crate) fn new(
         session: Option<Session>,
@@ -43,6 +54,7 @@ impl Measure {
             registry,
             runtimes: Arc::new(runtimes),
             names: Arc::new(names),
+            plugins: Arc::default(),
         }
     }
 }
@@ -86,6 +98,20 @@ impl RunHooks for Measure {
             .iter()
             .map(|h| (h.name().to_owned(), h.owner().to_owned()))
             .collect();
+        let processes = self.plugins.iter().flat_map(|(label, plugin)| {
+            plugin.take_timings().into_iter().map(move |t| Spent {
+                handler: label.clone(),
+                what: match &t.tool {
+                    Some(tool) => format!("tool {tool}"),
+                    None => t.request.to_owned(),
+                },
+                calls: t.calls,
+                failed: t.failed,
+                cancelled: t.cancelled,
+                total: t.total,
+                max: t.max,
+            })
+        });
         let spent: Vec<Spent> = self
             .registry
             .take_timings()
@@ -95,6 +121,7 @@ impl RunHooks for Measure {
                 s.handler = self.said(&s.handler, &owners);
                 s
             })
+            .chain(processes)
             .collect();
         let memory = memory(&self.runtimes).await;
         let Some(text) = report(&spent, &memory) else {

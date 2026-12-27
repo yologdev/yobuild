@@ -140,7 +140,12 @@ impl Host {
         let grants = manifest
             .plugins
             .iter()
-            .filter(|p| matches!(p.kind, PluginKind::Rutis { .. }))
+            .filter(|p| {
+                matches!(
+                    p.kind,
+                    PluginKind::Rutis { .. } | PluginKind::Process { .. }
+                )
+            })
             .map(|p| (p.name.clone(), p.grants.clone()))
             .collect();
         let pi_grants = manifest
@@ -329,12 +334,38 @@ fn one_line(text: &str) -> Option<&str> {
 }
 
 /// Provide the three services on `root`.
-pub(crate) fn provide(ctx: &Ctx, host: Host) -> Result<(), CordisError> {
-    let host = Arc::new(host);
+pub(crate) fn provide(ctx: &Ctx, host: Arc<Host>) -> Result<(), CordisError> {
     ctx.provide_at::<dyn HostDispatch>(host_key(WORKSPACE), Arc::new(Workspace(host.clone())))?;
     ctx.provide_at::<dyn HostDispatch>(host_key(SESSION), Arc::new(SessionService(host.clone())))?;
     ctx.provide_at::<dyn HostDispatch>(host_key(APPROVAL), Arc::new(Approval(host)))?;
     Ok(())
+}
+
+/// A call from a `plugin = …` process (`run/process.rs`), which has no
+/// rutis row: served as its manifest row's (`plugin:<name>`), so the same
+/// grants and words hold. `args` in the method's order; the answer once it
+/// is there (`approval.ask` waits for the owner).
+pub(crate) async fn call(
+    host: &Arc<Host>,
+    plugin: &str,
+    service: &str,
+    method: &str,
+    args: Vec<Json>,
+) -> Result<Json, String> {
+    let row = super::plugins::row_id(plugin);
+    let value = Value::List(args.into_iter().map(Value::Data).collect());
+    let reply = match service {
+        WORKSPACE => Workspace(host.clone()).invoke_from(Some(&row), method, value),
+        SESSION => SessionService(host.clone()).invoke_from(Some(&row), method, value),
+        APPROVAL => Approval(host.clone()).invoke_from(Some(&row), method, value),
+        other => return Err(format!("no host service `{other}`")),
+    };
+    let value = reply.map_err(|e| e.to_string())?;
+    match rutis_bridge::session::settle(value).await {
+        Ok(Value::Data(json)) => Ok(json),
+        Ok(_) => Err(format!("{service}.{method}: an answer that is not data")),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn invalid(message: impl Into<String>) -> Error {

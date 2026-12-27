@@ -1,0 +1,717 @@
+//! A manifest's `plugin = "./file"` entries: yoagent plugins
+//! (`yoagent-plugins`), each a process of its own that speaks the plugin
+//! protocol on its standard input and output, and each one yoagent
+//! `Extension` in the agent.
+//!
+//! - **Started** by the file's name ([`Program`]): `node <file>` with
+//!   yobuild's copy of the Node SDK importable as `yoagent-plugin`,
+//!   `python3 <file>` with the Python SDK on `PYTHONPATH`, else the file
+//!   itself. With the kept environment and what its `env` grant passes
+//!   (design §12 "Step 5"), inside the sandbox when the manifest has one
+//!   (design §17), in a process group of its own, in the agent's folder.
+//! - **What it may ask of yobuild** are host functions, granted one by one
+//!   from its manifest entry ([`functions`]): the plugin is told their
+//!   names as it starts and can call no other. Each answers `{ "value": … }`.
+//! - **Whose tool is whose**: [`Offered`] records the tools each plugin
+//!   offered each run, so a plugin's `allow` frees a tool only when that
+//!   plugin offered it (design §2).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Map, Value as Json};
+use yoagent::extension::{
+    Extension, ExtensionError, ExtensionMode, InputContext, InputDecision, RunContext, RunHooks,
+    RunOutcome, StopContext, StopDecision, ToolOutput, TurnDecision,
+};
+use yoagent::types::{ToolCallRequest, ToolDecision, TurnContext};
+use yoagent::{AgentEvent, AgentTool};
+use yoagent_plugins::{Hook, HostCall, HostError, HostFunction, Plugin, PluginOptions};
+
+use super::{host, BoxError};
+use crate::builtins::{AskOwner, Question};
+use crate::frontend::session::UI_TIMEOUT;
+use crate::manifest::{Manifest, PluginKind, Program};
+
+/// The SDK files, as `sdk/` in the repository holds them.
+pub(crate) const SDK_FILES: &[(&str, &[u8])] = &[
+    (
+        "node/yoagent-plugin.mjs",
+        include_bytes!("../../sdk/node/yoagent-plugin.mjs"),
+    ),
+    (
+        "node/yoagent-plugin.d.mts",
+        include_bytes!("../../sdk/node/yoagent-plugin.d.mts"),
+    ),
+    (
+        "node/register.mjs",
+        include_bytes!("../../sdk/node/register.mjs"),
+    ),
+    (
+        "node/resolve.mjs",
+        include_bytes!("../../sdk/node/resolve.mjs"),
+    ),
+    (
+        "python/yoagent_plugin.py",
+        include_bytes!("../../sdk/python/yoagent_plugin.py"),
+    ),
+];
+
+/// How long a plugin has to answer `initialize`.
+const START_TIME: Duration = Duration::from_secs(30);
+/// How long a plugin has to exit on its own at the session's end.
+const CLOSE_TIME: Duration = Duration::from_secs(3);
+/// The runs whose offered tools are remembered.
+const RUNS_KEPT: usize = 64;
+
+/// Where the SDK files are for this session: in the cache when there is a
+/// home, else in a temporary folder removed when this is dropped.
+pub(crate) struct Sdk {
+    dir: PathBuf,
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl Sdk {
+    /// The files written under `<home>/runtime/sdk/<hash>/` (once per
+    /// yobuild version: a folder there whose files are these is used as it
+    /// is), or with no home in a temporary folder.
+    pub(crate) fn installed(home: Option<&Path>) -> Result<Sdk, BoxError> {
+        let Some(home) = home else {
+            let temp = tempfile::Builder::new().prefix("yobuild-sdk-").tempdir()?;
+            write_sdk(temp.path())?;
+            return Ok(Sdk {
+                dir: temp.path().to_owned(),
+                _temp: Some(temp),
+            });
+        };
+        let parent = home.join("runtime").join("sdk");
+        let dir = parent.join(sdk_hash());
+        let whole = SDK_FILES
+            .iter()
+            .all(|(path, bytes)| std::fs::read(dir.join(path)).is_ok_and(|have| have == *bytes));
+        if !whole {
+            std::fs::create_dir_all(&parent)
+                .map_err(|e| format!("yobuild's plugin SDK: {}: {e}", parent.display()))?;
+            // Made aside and renamed, so a plugin never imports half a file.
+            let partial = tempfile::Builder::new()
+                .prefix(".partial-")
+                .tempdir_in(&parent)
+                .map_err(|e| format!("yobuild's plugin SDK: {}: {e}", parent.display()))?;
+            write_sdk(partial.path())?;
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)
+                    .map_err(|e| format!("yobuild's plugin SDK: {}: {e}", dir.display()))?;
+            }
+            let made = partial.keep();
+            if let Err(e) = std::fs::rename(&made, &dir) {
+                // Another yobuild made it meanwhile: its files are the same.
+                let _ = std::fs::remove_dir_all(&made);
+                if !dir.exists() {
+                    return Err(format!("yobuild's plugin SDK: {}: {e}", dir.display()).into());
+                }
+            }
+        }
+        Ok(Sdk { dir, _temp: None })
+    }
+}
+
+fn write_sdk(dir: &Path) -> Result<(), BoxError> {
+    for (path, bytes) in SDK_FILES {
+        let file = dir.join(path);
+        let wrote = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, bytes));
+        wrote.map_err(|e| format!("yobuild's plugin SDK: {}: {e}", file.display()))?;
+    }
+    Ok(())
+}
+
+fn sdk_hash() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (path, bytes) in SDK_FILES {
+        hash.update(path.as_bytes());
+        hash.update([0]);
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    hex[..16].to_owned()
+}
+
+/// A command: its program, arguments and the variables it sets.
+type Started = (PathBuf, Vec<String>, HashMap<String, String>);
+
+/// A plugin file's command: its program, arguments and the variables it
+/// sets (`passed`: the value of a variable the plugin's `env` grant hands
+/// over, for a path list the SDK's folder is put before).
+fn command(
+    path: &Path,
+    sdk: &Path,
+    passed: impl Fn(&str) -> Option<String>,
+) -> Result<Started, BoxError> {
+    let text = |p: &Path| {
+        p.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{}: a path that is not UTF-8", p.display()))
+    };
+    let file = text(path)?;
+    Ok(match Program::of(path) {
+        Program::Node => {
+            let register = url::Url::from_file_path(sdk.join("node").join("register.mjs"))
+                .map_err(|()| format!("{}: not an absolute path", sdk.display()))?;
+            (
+                PathBuf::from("node"),
+                vec!["--import".into(), register.into(), file],
+                HashMap::new(),
+            )
+        }
+        Program::Python => {
+            let mut paths = vec![text(&sdk.join("python"))?];
+            paths.extend(passed("PYTHONPATH").filter(|p| !p.is_empty()));
+            let env = HashMap::from([("PYTHONPATH".to_owned(), paths.join(":"))]);
+            (PathBuf::from("python3"), vec![file], env)
+        }
+        Program::Itself => (path.to_owned(), Vec::new(), HashMap::new()),
+    })
+}
+
+/// The host functions a plugin may be granted, by name.
+pub(crate) const FUNCTIONS: [&str; 9] = [
+    "config", "workspace.cwd", "workspace.trusted", "session.info", "session.model",
+    "session.wake", "approval.judge", "approval.ask", "ask_owner.ask",
+];
+
+/// The host functions `plugin`'s manifest entry grants it: `config`,
+/// `workspace.trusted` (false without `trust`), `session.info` and the
+/// gate's `approval.judge` / `approval.ask` to any plugin;
+/// `workspace.cwd` with `workspace`, `session.model` with `model`,
+/// `session.wake` with `wake`, `ask_owner.ask` when the agent asks its
+/// owner (`[builtins] ask_owner`).
+pub(crate) fn functions(plugin: &crate::manifest::Plugin, ask_owner: bool) -> Vec<&'static str> {
+    let grants = &plugin.grants;
+    FUNCTIONS
+        .into_iter()
+        .filter(|name| match *name {
+            "workspace.cwd" => grants.workspace,
+            "session.model" => grants.model.is_some(),
+            "session.wake" => grants.wake,
+            "ask_owner.ask" => ask_owner,
+            _ => true,
+        })
+        .collect()
+}
+
+/// One host function of one plugin: who calls is the plugin it was granted
+/// to (the protocol's own name for the caller is the plugin's word).
+struct Function {
+    name: &'static str,
+    plugin: String,
+    host: Arc<host::Host>,
+    ask_owner: Option<AskOwner>,
+    config: Arc<Map<String, Json>>,
+}
+
+/// A call's arguments, an object (or none) holding only `keys`.
+fn arguments(name: &str, given: &Json, keys: &[&str]) -> Result<Map<String, Json>, HostError> {
+    let given = match given {
+        Json::Null => Map::new(),
+        Json::Object(map) => map.clone(),
+        _ => {
+            return Err(HostError::new(format!(
+                "{name}: its arguments are an object"
+            )))
+        }
+    };
+    match given.keys().find(|k| !keys.contains(&k.as_str())) {
+        Some(other) if keys.is_empty() => Err(HostError::new(format!(
+            "{name}: it takes no arguments (`{other}` given)"
+        ))),
+        Some(other) => Err(HostError::new(format!(
+            "{name}: it takes {} (`{other}` given)",
+            keys.iter()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+        None => Ok(given),
+    }
+}
+
+#[async_trait::async_trait]
+impl HostFunction for Function {
+    async fn call(&self, call: HostCall<'_>) -> Result<Json, HostError> {
+        let value = match self.name {
+            "config" => {
+                arguments(call.name, call.arguments, &[])?;
+                Json::Object((*self.config).clone())
+            }
+            "ask_owner.ask" => self.ask_owner(&call)?,
+            name => {
+                let (service, method, keys): (&str, &str, &[&str]) = match name {
+                    "workspace.cwd" => (host::WORKSPACE, "cwd", &[]),
+                    "workspace.trusted" => (host::WORKSPACE, "trusted", &[]),
+                    "session.info" => (host::SESSION, "info", &[]),
+                    "session.model" => (host::SESSION, "model", &[]),
+                    "session.wake" => (host::SESSION, "wake", &["text"]),
+                    "approval.judge" => (host::APPROVAL, "judge", &["argv", "cwd"]),
+                    "approval.ask" => (host::APPROVAL, "ask", &["question", "details"]),
+                    other => return Err(HostError::new(format!("no host function `{other}`"))),
+                };
+                let mut given = arguments(call.name, call.arguments, keys)?;
+                // In the service's order; one left out (and all after it)
+                // is not passed.
+                let mut list: Vec<Json> = keys
+                    .iter()
+                    .map(|key| given.remove(*key).unwrap_or(Json::Null))
+                    .collect();
+                while list.last().is_some_and(Json::is_null) {
+                    list.pop();
+                }
+                host::call(&self.host, &self.plugin, service, method, list)
+                    .await
+                    .map_err(HostError::new)?
+            }
+        };
+        Ok(json!({ "value": value }))
+    }
+}
+
+impl Function {
+    /// `ask_owner.ask { question, why?, options? }`: `#N` at once; the
+    /// answer reaches the agent as steering, named as this plugin's.
+    fn ask_owner(&self, call: &HostCall<'_>) -> Result<Json, HostError> {
+        let refused = |why: String| HostError::new(format!("ask_owner.ask: {why}"));
+        let Some(ask) = &self.ask_owner else {
+            return Err(refused(
+                "this agent does not ask its owner ([builtins] ask_owner is off)".into(),
+            ));
+        };
+        let given = match call.arguments {
+            Json::Object(_) => call.arguments.clone(),
+            _ => return Err(refused("its arguments are an object".into())),
+        };
+        let question = Question::from_json(&given).map_err(refused)?;
+        // The agent is told the answer as `[Owner's answer to #N]
+        // <question>\n<answer>`: more lines could read as the owner's.
+        let lines = |text: &str| text.contains(['\n', '\r']);
+        if lines(question.question()) || question.options().iter().any(|o| lines(o)) {
+            return Err(refused(
+                "a plugin's question and options are one line each (`why` may have more)".into(),
+            ));
+        }
+        let question = question.asked_by("plugin", &self.plugin).map_err(refused)?;
+        if ask.session().is_closed() {
+            return Err(refused("the session has ended".into()));
+        }
+        let n = ask.ask(question);
+        tracing::info!("plugin {} asked the owner #{n}", self.plugin);
+        Ok(json!(n))
+    }
+}
+
+/// The tools each plugin offered each run, as its hooks' `tools` gave
+/// them: the first plugin (in the manifest's order) to offer a name is the
+/// one yoagent keeps it from.
+#[derive(Default)]
+pub(crate) struct Offered(Mutex<VecDeque<(String, String, HashSet<String>)>>);
+
+impl Offered {
+    fn record(&self, run: &str, plugin: &str, tools: HashSet<String>) {
+        let mut runs = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        runs.push_back((run.to_owned(), plugin.to_owned(), tools));
+        // The oldest run's records go, whole, past `RUNS_KEPT` runs.
+        let distinct = |runs: &VecDeque<(String, String, HashSet<String>)>| {
+            runs.iter()
+                .map(|(r, ..)| r.as_str())
+                .collect::<HashSet<_>>()
+                .len()
+        };
+        while distinct(&runs) > RUNS_KEPT {
+            let Some((oldest, ..)) = runs.pop_front() else {
+                break;
+            };
+            runs.retain(|(r, ..)| *r != oldest);
+        }
+    }
+
+    /// The plugin (its manifest name) that offered `tool` in `run`.
+    pub(crate) fn by(&self, run: &str, tool: &str) -> Option<String> {
+        let runs = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        runs.iter()
+            .find(|(r, _, tools)| r == run && tools.contains(tool))
+            .map(|(_, plugin, _)| plugin.clone())
+    }
+}
+
+/// One plugin as the agent's extension: the library's, named as the
+/// manifest names it, recording the tools it offers each run.
+pub(crate) struct Owned {
+    /// As the extension is named: the manifest row's label.
+    name: String,
+    /// The plugin's manifest name.
+    plugin_name: String,
+    plugin: Plugin,
+    offered: Arc<Offered>,
+}
+
+#[async_trait::async_trait]
+impl Extension for Owned {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn mode(&self) -> ExtensionMode {
+        self.plugin.mode()
+    }
+
+    fn filters_tool_output(&self) -> bool {
+        self.plugin.filters_tool_output()
+    }
+
+    fn rechecks_modified_calls(&self) -> bool {
+        self.plugin.rechecks_modified_calls()
+    }
+
+    async fn start_run(&self, run: &RunContext<'_>) -> Result<Box<dyn RunHooks>, ExtensionError> {
+        Ok(Box::new(Recorded {
+            inner: self.plugin.start_run(run).await?,
+            name: self.plugin_name.clone(),
+            offered: self.offered.clone(),
+        }))
+    }
+}
+
+struct Recorded {
+    inner: Box<dyn RunHooks>,
+    name: String,
+    offered: Arc<Offered>,
+}
+
+#[async_trait::async_trait]
+impl RunHooks for Recorded {
+    async fn tools(&mut self, run: &RunContext<'_>) -> Vec<Arc<dyn AgentTool>> {
+        let mut tools = self.inner.tools(run).await;
+        // One it names for this run only is checked as those it started
+        // with were: left out, said in the log.
+        tools.retain(|tool| match tool_problem(tool.name()) {
+            Some(problem) => {
+                tracing::warn!("plugin {}: {problem}: it is not offered", self.name);
+                false
+            }
+            None => true,
+        });
+        let names = tools.iter().map(|t| t.name().to_owned()).collect();
+        self.offered.record(run.run_id, &self.name, names);
+        tools
+    }
+
+    async fn on_input(&mut self, input: &InputContext<'_>) -> InputDecision {
+        self.inner.on_input(input).await
+    }
+
+    async fn before_model(&mut self, turn: &TurnContext<'_>) -> TurnDecision {
+        self.inner.before_model(turn).await
+    }
+
+    async fn before_tool(&self, call: &ToolCallRequest<'_>) -> ToolDecision {
+        self.inner.before_tool(call).await
+    }
+
+    async fn after_tool(
+        &self,
+        call: &ToolCallRequest<'_>,
+        output: &mut ToolOutput,
+    ) -> Result<(), ExtensionError> {
+        self.inner.after_tool(call, output).await
+    }
+
+    async fn on_stop(&mut self, stop: &StopContext<'_>) -> StopDecision {
+        self.inner.on_stop(stop).await
+    }
+
+    fn on_event(&self, event: &AgentEvent) {
+        self.inner.on_event(event)
+    }
+
+    fn take_failure(&self) -> Option<String> {
+        self.inner.take_failure()
+    }
+
+    async fn finish(&mut self, outcome: &RunOutcome) {
+        self.inner.finish(outcome).await
+    }
+}
+
+/// Why a plugin may not offer a tool of this name, if so: a name a model
+/// cannot take, or one shaped as an MCP server's (`<server>__<tool>`:
+/// those are their servers' — a server's `allow` frees them by name).
+pub(crate) fn tool_problem(name: &str) -> Option<String> {
+    let shown: String = name.chars().take(80).collect();
+    if !super::tool_name(name) {
+        return Some(format!(
+            "its tool `{shown}` has a name a model cannot take (1 to 64 letters, digits, `_`, `-`)"
+        ));
+    }
+    name.contains("__").then(|| {
+        format!("its tool `{shown}` is named as an MCP server's tool is (`__`): only a server offers such a name")
+    })
+}
+
+/// A plugin's label where yobuild names it: its manifest row's, as a
+/// rutis plugin's is (`plugin:<name>`).
+pub(crate) fn label(name: &str) -> String {
+    super::plugins::row_id(name)
+}
+
+/// One started plugin.
+pub(crate) struct Running {
+    /// Its manifest name.
+    pub name: String,
+    pub plugin: Plugin,
+    /// Whether its end was said.
+    said: bool,
+}
+
+/// What starting the manifest's plugins needs.
+pub(crate) struct Starting<'a> {
+    pub manifest: &'a Manifest,
+    pub sandbox: Option<&'a crate::sandbox::Sandbox>,
+    pub host: Arc<host::Host>,
+    pub ask_owner: Option<AskOwner>,
+    /// The cache's home, for the SDK files (none: a temporary folder).
+    pub home: Option<&'a Path>,
+}
+
+/// The manifest's `plugin = …` entries, started.
+#[derive(Default)]
+pub(crate) struct Processes {
+    running: Vec<Running>,
+    offered: Arc<Offered>,
+    _sdk: Option<Sdk>,
+}
+
+/// The manifest's `plugin = …` entries, each with its file.
+pub(crate) fn files(
+    manifest: &Manifest,
+) -> impl Iterator<Item = (&crate::manifest::Plugin, &Path)> {
+    manifest.plugins.iter().filter_map(|p| match &p.kind {
+        PluginKind::Process { path } => Some((p, path.as_path())),
+        _ => None,
+    })
+}
+
+/// Why `path` cannot be started as a plugin, if it surely cannot: not
+/// there, a folder, or (run as itself) not executable.
+pub(crate) fn not_startable(path: &Path) -> Option<String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Some(format!("{} is not there", path.display()))
+        }
+        Err(e) => return Some(format!("{}: {e}", path.display())),
+    };
+    if !meta.is_file() {
+        return Some(format!("{} is not a file", path.display()));
+    }
+    #[cfg(unix)]
+    if Program::of(path) == Program::Itself {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Some(format!(
+                "{} is not executable (chmod +x it, or name it .mjs, .ts or .py to run it with node or python3)",
+                path.display()
+            ));
+        }
+    }
+    None
+}
+
+impl Processes {
+    /// Start each `plugin = …` entry, in the manifest's order, and take it
+    /// into use (`initialize`). The first that fails ends it, naming the
+    /// plugin; those started before are stopped as this is dropped.
+    pub(crate) async fn start(starting: Starting<'_>) -> Result<Processes, BoxError> {
+        let Starting {
+            manifest,
+            sandbox,
+            host,
+            ask_owner,
+            home,
+        } = starting;
+        if files(manifest).next().is_none() {
+            return Ok(Processes::default());
+        }
+        // The cache's home when there is one (the binary's), else a
+        // temporary folder.
+        let home = home
+            .map(Path::to_owned)
+            .or_else(|| crate::install::home().ok());
+        let sdk = Sdk::installed(home.as_deref())?;
+        let withheld = super::withheld(manifest);
+        let mut processes = Processes {
+            running: Vec::new(),
+            offered: Arc::default(),
+            _sdk: None,
+        };
+        for (plugin, path) in files(manifest) {
+            let failed = |e: String| -> BoxError { format!("plugin {}: {e}", plugin.name).into() };
+            if let Some(why) = not_startable(path) {
+                return Err(failed(why));
+            }
+            let lookup = |name: &str| std::env::var(name).ok();
+            let config = plugin
+                .config_with(lookup)
+                .map_err(|e| failed(e.to_string()))?
+                .unwrap_or_default();
+            let passes = |name: &str| plugin.grants.passes(name);
+            let passed = |name: &str| passes(name).then(|| lookup(name)).flatten();
+            let (program, args, env) =
+                command(path, &sdk.dir, passed).map_err(|e| failed(e.to_string()))?;
+            // A credential its grant names is handed over, not taken out.
+            let withheld: Vec<String> = withheld.iter().filter(|n| !passes(n)).cloned().collect();
+            let (program, args, env) = super::confined(
+                sandbox,
+                super::without_passing(&program, &args, &env, &withheld, &passes),
+            )
+            .map_err(|e| failed(e.to_string()))?;
+            let mut command = tokio::process::Command::new(program);
+            command.args(args).envs(env);
+            let config = Arc::new(config);
+            let mut options = PluginOptions::new()
+                .own_process_group(true)
+                .with_initialize_timeout(START_TIME);
+            for name in functions(plugin, ask_owner.is_some()) {
+                let function = Function {
+                    name,
+                    plugin: plugin.name.clone(),
+                    host: host.clone(),
+                    ask_owner: ask_owner.clone(),
+                    config: config.clone(),
+                };
+                options = options.host_function(name, function);
+            }
+            let started = Plugin::spawn_with(command, options)
+                .await
+                .map_err(|e| failed(format!("it did not start ({}): {e}", path.display())))?;
+            if plugin.policy && !started.info().has(Hook::BeforeTool) {
+                started.close(Duration::ZERO).await;
+                return Err(failed(
+                    "it is the approval policy (`policy = true`) but declares no `beforeTool` hook: nothing of it would judge a call".into(),
+                ));
+            }
+            if let Some(problem) = started
+                .info()
+                .tools()
+                .iter()
+                .find_map(|t| tool_problem(&t.name))
+            {
+                started.close(Duration::ZERO).await;
+                return Err(failed(problem));
+            }
+            // A policy may ask the owner, who has `UI_TIMEOUT` to answer.
+            let started = match plugin.policy {
+                true => started
+                    .with_timeout_for(Hook::BeforeTool, Some(UI_TIMEOUT + Duration::from_secs(30))),
+                false => started,
+            };
+            tracing::info!(
+                "plugin {}: started as `{}` (hooks: {}; tools: {})",
+                plugin.name,
+                started.info().name(),
+                hooks_of(&started).join(", "),
+                started
+                    .info()
+                    .tools()
+                    .iter()
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            processes.running.push(Running {
+                name: plugin.name.clone(),
+                plugin: started,
+                said: false,
+            });
+        }
+        processes._sdk = Some(sdk);
+        Ok(processes)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    /// Each plugin as an extension, in the manifest's order.
+    pub(crate) fn extensions(&self) -> Vec<Owned> {
+        self.running
+            .iter()
+            .map(|r| Owned {
+                name: label(&r.name),
+                plugin_name: r.name.clone(),
+                plugin: r.plugin.clone(),
+                offered: self.offered.clone(),
+            })
+            .collect()
+    }
+
+    /// Who offered what, each run.
+    pub(crate) fn offered(&self) -> Arc<Offered> {
+        self.offered.clone()
+    }
+
+    /// Each plugin with its label, for its timings.
+    pub(crate) fn plugins(&self) -> Vec<(String, Plugin)> {
+        self.running
+            .iter()
+            .map(|r| (label(&r.name), r.plugin.clone()))
+            .collect()
+    }
+
+    /// The started plugin of that manifest name.
+    pub(crate) fn get(&self, name: &str) -> Option<&Plugin> {
+        self.running
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| &r.plugin)
+    }
+
+    /// The plugins found gone since the last look, each once: its name and
+    /// how it went.
+    pub(crate) fn stopped(&mut self) -> Vec<(String, String)> {
+        self.running
+            .iter_mut()
+            .filter(|r| !r.said)
+            .filter_map(|r| {
+                let why = r.plugin.exited()?;
+                r.said = true;
+                Some((r.name.clone(), why))
+            })
+            .collect()
+    }
+
+    /// Every plugin gone now, said or not.
+    pub(crate) fn gone(&self) -> Vec<(String, String)> {
+        self.running
+            .iter()
+            .filter_map(|r| Some((r.name.clone(), r.plugin.exited()?)))
+            .collect()
+    }
+
+    /// End every plugin, each given a moment to exit on its own.
+    pub(crate) async fn close(&self) {
+        let closing = self.running.iter().map(|r| r.plugin.close(CLOSE_TIME));
+        futures::future::join_all(closing).await;
+    }
+}
+
+/// The hooks a plugin declared, by the protocol's names.
+pub(crate) fn hooks_of(plugin: &Plugin) -> Vec<&'static str> {
+    plugin.info().hooks().iter().map(|h| h.name()).collect()
+}
+
+#[cfg(test)]
+mod tests;
