@@ -1604,13 +1604,8 @@ fn built_in_plugins_are_named_and_resolved_to_their_files() {
     .unwrap();
     assert_eq!(m.plugins[0].name, "todo-plan");
     assert_eq!(m.plugins[0].builtin.as_deref(), Some("todo-plan"));
-    assert_eq!(
-        m.plugins[0].kind,
-        PluginKind::Rutis {
-            path: PathBuf::new(),
-            runtime: Runtime::Node,
-        }
-    );
+    // A UI plugin: a module the page loads, whatever its key says.
+    assert_eq!(m.plugins[0].kind, PluginKind::Ui("todo-plan".into()));
     assert_eq!(m.plugins[1].name, "confirm-dangerous");
     assert_eq!(
         m.plugins[1].kind,
@@ -1627,13 +1622,7 @@ fn built_in_plugins_are_named_and_resolved_to_their_files() {
         std::fs::write(file, "").unwrap();
     }
     let resolved = m.clone().with_builtins(dir.path()).unwrap();
-    assert_eq!(
-        resolved.plugins[0].kind,
-        PluginKind::Rutis {
-            path: dir.path().join("plugins/todo-plan.ts"),
-            runtime: Runtime::Node,
-        }
-    );
+    assert_eq!(resolved.plugins[0].kind, m.plugins[0].kind);
     assert_eq!(
         resolved.plugins[1].kind,
         PluginKind::Pi(Source::Path(
@@ -1647,16 +1636,14 @@ fn built_in_plugins_are_named_and_resolved_to_their_files() {
     );
     assert_eq!(
         resolved.plugins[2].kind,
-        PluginKind::Rutis {
-            path: dir.path().join("plugins/search-links.ts"),
-            runtime: Runtime::Node,
-        }
+        PluginKind::Ui("search-links".into())
     );
-    // A frontend folder without them.
+    // A frontend folder without the pi extension (the UI plugins are built
+    // in: no file is looked for).
     let e = m.with_builtins(Path::new("/nowhere")).unwrap_err();
     assert!(
         e.starts_with(
-            "`yobuild:todo-plan`: yobuild's own file is not there (/nowhere/plugins/todo-plan.ts)"
+            "`yobuild:confirm-dangerous`: yobuild's own file is not there (/nowhere/plugins/pi-extensions/confirm-dangerous.ts)"
         ),
         "{e}"
     );
@@ -1690,6 +1677,23 @@ fn built_in_plugins_are_named_and_resolved_to_their_files() {
         (
             "[[plugin]]\nrutis = \"yobuild:todo-plan\"\nruntime = \"go\"\n",
             "5:9: `yobuild:todo-plan` runs on node",
+        ),
+        // It draws on the page, and nothing else.
+        (
+            "[[plugin]]\nrutis = \"yobuild:todo-plan\"\npolicy = true\n",
+            "5:9: `yobuild:todo-plan` draws on the page: it takes no `policy` (it judges no calls)",
+        ),
+        (
+            "[[plugin]]\nrutis = \"yobuild:todo-plan\"\nallow = [\"todo\"]\n",
+            "5:9: `yobuild:todo-plan` draws on the page: it takes no `allow` (it offers no tools)",
+        ),
+        (
+            "[[plugin]]\nrutis = \"yobuild:search-links\"\ngrants = { workspace = true }\n",
+            "5:9: `yobuild:search-links` draws on the page: it takes no `grants` (it asks nothing of its host)",
+        ),
+        (
+            "[[plugin]]\nrutis = \"yobuild:search-links\"\nconfig = { a = 1 }\n",
+            "5:9: `yobuild:search-links` draws on the page: it takes no `config` (it has no settings)",
         ),
         (
             "[[mcp]]\nnpm = \"yobuild:x\"\n",

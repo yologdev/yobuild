@@ -24,7 +24,16 @@ next release). The DSH base is unchanged.
   the sandbox as every plugin does. `check` starts it alone and with
   the agent. pi, DSH and rutis plugins run as before.
 - **`check --json`'s report is version 7:** an entry's `ecosystem` may
-  be `plugin`.
+  be `plugin`, or `ui` for `yobuild:todo-plan` and
+  `yobuild:search-links`.
+- **The terminal UI is a program of its own**, no longer a rutis plugin:
+  yobuild starts it in its terminal and it joins the session over the
+  WebSocket the page uses. Nothing changes on screen.
+- **`yobuild:todo-plan` and `yobuild:search-links` are built in** as the
+  browser modules they are: named as before (`rutis = "yobuild:…"`), but
+  nothing is installed or started for them, so an agent whose only
+  plugins they are needs no Node. `policy`, `allow`, `grants` and
+  `config` on one are refused.
 - **Prices.** yoagent bundles no prices since 0.28. yobuild now carries
   its own table (every model yoagent has a preset for, and DeepSeek's and
   Meta's), which a manifest's `budget_usd` is checked against, offline.

@@ -29,6 +29,7 @@ include = [
     "/frontend/plugins/package.json",
     "/frontend/plugins/package-lock.json",
     "/frontend/plugins/*.ts",
+    "/frontend/plugins/ui/*.js",
     "/frontend/plugins/pi-extensions/confirm-dangerous.ts",
     "/gallery/**/*",
     "/examples/*.toml",

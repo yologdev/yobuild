@@ -276,8 +276,8 @@ pub enum Source {
 /// "Built-in plugins, by name"): name, kind (`pi`/`rutis`), file under
 /// yobuild's frontend folder (`Layout::frontend`).
 pub const BUILTIN_PLUGINS: &[(&str, &str, &str)] = &[
-    ("todo-plan", "rutis", "plugins/todo-plan.ts"),
-    ("search-links", "rutis", "plugins/search-links.ts"),
+    ("todo-plan", "rutis", "plugins/ui/todo-plan.js"),
+    ("search-links", "rutis", "plugins/ui/search-links.js"),
     (
         "confirm-dangerous",
         "pi",
@@ -544,10 +544,12 @@ pub enum PluginKind {
     Pi(Source),
     /// A DeepSeek Harness plugin.
     Dsh(Source),
-    /// A rutis plugin (TypeScript, Python, Go), from a local file — or one
-    /// of yobuild's own (`Plugin::builtin`; Node), its `path` empty until
-    /// `run`/`check` resolve it ([`Manifest::with_builtins`]).
+    /// A rutis plugin (TypeScript, Python, Go), from a local file.
     Rutis { path: PathBuf, runtime: Runtime },
+    /// One of yobuild's own UI plugins (`rutis = "yobuild:todo-plan"`, the
+    /// name it had as a rutis plugin): a browser module the page loads
+    /// (`frontend::ui_plugins`). Nothing runs for it outside the page.
+    Ui(String),
     /// A yoagent plugin (`yoagent-plugins`): a local program that speaks
     /// the plugin protocol on its standard input and output, started as a
     /// process of its own. How it is run goes by the file's name
@@ -1201,8 +1203,10 @@ impl Manifest {
             };
             match &mut plugin.kind {
                 PluginKind::Pi(source) => *source = Source::Path(file(name)?),
-                PluginKind::Rutis { path, .. } => *path = file(name)?,
-                PluginKind::Dsh(_) | PluginKind::Process { .. } => {}
+                PluginKind::Dsh(_)
+                | PluginKind::Rutis { .. }
+                | PluginKind::Process { .. }
+                | PluginKind::Ui(_) => {}
             }
         }
         Ok(self)
@@ -1341,7 +1345,7 @@ impl Manifest {
             match &plugin.kind {
                 PluginKind::Pi(source) => pinned("pi", source, span.clone()).map_err(located)?,
                 PluginKind::Dsh(source) => pinned("dsh", source, span.clone()).map_err(located)?,
-                PluginKind::Rutis { .. } | PluginKind::Process { .. } => {}
+                PluginKind::Rutis { .. } | PluginKind::Process { .. } | PluginKind::Ui(_) => {}
             }
             // pi's adapter has one model for every extension: `model` on
             // every pi plugin or none (the one rule).
@@ -2027,17 +2031,26 @@ fn plugin(
         let text = rutis.get_ref();
         if let Some(name) = text.strip_prefix("yobuild:") {
             builtin_of(name, "rutis").map_err(|m| (span.clone(), m))?;
-            let runtime = match raw.runtime {
-                None | Some(Runtime::Node) => Runtime::Node,
-                Some(_) => {
-                    let m = format!("`yobuild:{name}` runs on node");
-                    return Err((span, m));
-                }
-            };
-            PluginKind::Rutis {
-                path: PathBuf::new(),
-                runtime,
+            if !matches!(raw.runtime, None | Some(Runtime::Node)) {
+                let m = format!("`yobuild:{name}` runs on node");
+                return Err((span, m));
             }
+            // It draws on the page and does nothing else.
+            let taken = [
+                (raw.policy, "policy", "it judges no calls"),
+                (raw.allow.is_some(), "allow", "it offers no tools"),
+                (
+                    raw.grants.is_some(),
+                    "grants",
+                    "it asks nothing of its host",
+                ),
+                (config.is_some(), "config", "it has no settings"),
+            ];
+            if let Some((_, key, why)) = taken.iter().find(|(given, ..)| *given) {
+                let m = format!("`yobuild:{name}` draws on the page: it takes no `{key}` ({why})");
+                return Err((span, m));
+            }
+            PluginKind::Ui(name.to_owned())
         } else {
             if text.contains('@') && !text.contains('/') {
                 let m = format!("{text:?}: a rutis plugin is a local file (`./plugin.ts`)");
@@ -2075,6 +2088,7 @@ fn plugin(
                 (Some(name), _) => name.clone(),
                 (None, PluginKind::Pi(s) | PluginKind::Dsh(s)) => default_name(s),
                 (None, PluginKind::Rutis { path, .. } | PluginKind::Process { path }) => stem(path),
+                (None, PluginKind::Ui(name)) => name.clone(),
             };
             (name, span)
         }

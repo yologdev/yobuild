@@ -410,6 +410,8 @@ pub(crate) fn plan(
         let failed = |e: BoxError| -> BoxError { format!("plugin {}: {e}", plugin.name).into() };
         let config = plugin.config_with(lookup).map_err(|e| failed(e.into()))?;
         match &plugin.kind {
+            // No row: a module the page loads (`run::start` offers it).
+            PluginKind::Ui(_) => {}
             PluginKind::Pi(source) => {
                 plan.keep("pi", &plugin.name, &plugin.grants.env)
                     .map_err(failed)?;

@@ -47,7 +47,8 @@ use yoagent::tools::default_tools;
 use yoagent::Agent;
 use yoagent_rutis::RutisBridge;
 use yobuild::frontend::host::{rows_from_file, DshHome, PluginHost, Row};
-use yobuild::frontend::{services, session, web, NoticeLevel, Session};
+use yobuild::frontend::terminal::{self, TerminalUi};
+use yobuild::frontend::{services, session, ui_plugins, web, NoticeLevel, Session};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -172,9 +173,7 @@ async fn run(root: &Ctx, options: Options) -> Result<(), BoxError> {
     let bridge = RutisBridge::install(root)?;
     services::provide(root, &session)?;
 
-    let mut builder = PluginHost::builder()
-        .node("ui", here().join("plugins"))
-        .node("pi", rutis_plugins().join("pi"));
+    let mut builder = PluginHost::builder().node("pi", rutis_plugins().join("pi"));
     // Step 4's withholding only — the credentials set here taken out of the
     // plugins' environment: a library example, not `yobuild run`, which
     // starts its runtimes with the kept environment (design §12, "Step 5").
@@ -194,10 +193,6 @@ async fn run(root: &Ctx, options: Options) -> Result<(), BoxError> {
         for (name, value) in dsh_home.iter().flat_map(DshHome::env) {
             builder = builder.env("dsh", name, value);
         }
-    }
-    if options.web.is_none() && options.demo.is_none() {
-        // The terminal UI reads the keyboard: its runtime keeps the terminal.
-        builder = builder.terminal("ui");
     }
     let mut host = builder
         .share("yoagent")
@@ -224,12 +219,11 @@ async fn run(root: &Ctx, options: Options) -> Result<(), BoxError> {
             rutis_plugins().join("pi/host-ui.ts").display(),
         )
         .runtime("pi"),
-        Row::new(
-            "search-links",
-            here().join("plugins/search-links.ts").display(),
-        )
-        .runtime("ui"),
     ];
+    // A UI plugin of yobuild's own: a module the page loads.
+    ui_plugins::builtin("search-links")
+        .expect("yobuild's own")
+        .add_to(&session, "search-links");
     if options.dsh {
         // The services a headless DSH host runs, for plugins that need them
         // (none of the rows below does).
@@ -275,7 +269,6 @@ async fn run(root: &Ctx, options: Options) -> Result<(), BoxError> {
             "pi",
         ),
         (rutis_plugins().join("pi/host-ui.ts"), "pi-host-ui"),
-        (here().join("plugins/search-links.ts"), "search-links"),
     ];
     if options.dsh {
         watched.extend([
@@ -352,18 +345,16 @@ async fn run(root: &Ctx, options: Options) -> Result<(), BoxError> {
         }
         None => {
             // Last, once everything else loaded: a failure prints on a normal terminal.
-            let demo = options.demo.map_or(json!({}), |p| json!({ "demo": p }));
-            host.load([Row::new(
-                "terminal-ui",
-                here().join("plugins/terminal-ui.ts").display(),
-            )
-            .runtime("ui")
-            .config(demo)])
-                .await?;
-            watched.push((here().join("plugins/terminal-ui.ts"), "terminal-ui"));
+            // The terminal UI: a program of its own in this terminal, joined
+            // to the session as the page is (not watched: it is not a row).
+            let (program, args) = terminal::command(&here());
+            let mut command = tokio::process::Command::new(program);
+            command.args(args);
+            let ui = TerminalUi::start(&session, command, options.demo.as_deref()).await?;
             let watching = options.watch.then(|| watch(host, watched, session.clone()));
             agent = driver.run(agent).await;
             drop(agent);
+            ui.stop().await;
             if let Some(watching) = watching {
                 watching.abort();
             }

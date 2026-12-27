@@ -102,7 +102,12 @@ impl Layout {
                     .iter()
                     .any(|k| matches!(k, ExtendKind::Pi | ExtendKind::Dsh))
             });
-        let ui = terminal || manifest.plugins.iter().any(|p| p.builtin.is_some());
+        // (A UI plugin is built in: a module the page loads.)
+        let ui = terminal
+            || manifest
+                .plugins
+                .iter()
+                .any(|p| p.builtin.is_some() && !matches!(p.kind, PluginKind::Ui(_)));
         if !adapters && !ui {
             return Ok(Self::unneeded());
         }
@@ -155,6 +160,8 @@ pub(crate) fn needs_node(manifest: &Manifest, terminal: bool) -> bool {
             PluginKind::Process { path } => {
                 crate::manifest::Program::of(path) == crate::manifest::Program::Node
             }
+            // A module the page loads: nothing runs here.
+            PluginKind::Ui(_) => false,
             _ => true,
         })
         || manifest.mcp.iter().any(|s| {
@@ -416,7 +423,6 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
             &checked.plan,
             &layout,
             &session,
-            terminal,
             &cwd,
             scratch.as_ref(),
             once,
@@ -638,7 +644,6 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     }
     eprintln!("{name}: ready in {:.1}s", started.elapsed().as_secs_f64());
 
-    let ui = "terminal-ui";
     let mut served = None;
     // `yobuild serve`'s tasks (design §18), and where its token is written.
     let (jobs, queue) = match serve {
@@ -649,12 +654,28 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         false => (None, None),
     };
     let mut serve_file: Option<PathBuf> = None;
+    // The terminal UI: a program of its own in this terminal, joined to the
+    // session as the page is. yobuild's own code: the kept environment and
+    // pi-tui's settings, not the sandbox.
+    let mut terminal_ui = None;
     if terminal {
-        let row =
-            Row::new(ui, layout.frontend.join("plugins/terminal-ui.ts").display()).runtime("ui");
-        stops
-            .until(async { host.lock().await.load([row]).await })
-            .await?;
+        let (program, args) = crate::frontend::terminal::command(&layout.frontend);
+        let kept = |name: &str| {
+            crate::environment::UI_KEPT
+                .iter()
+                .any(|entry| crate::frontend::host::matches(entry.as_ref(), name.as_ref()))
+        };
+        let (program, args, env) = without_passing(
+            Path::new(&program),
+            &args,
+            &HashMap::new(),
+            &withheld(&manifest),
+            &kept,
+        )?;
+        let mut command = tokio::process::Command::new(program);
+        command.args(args).envs(env);
+        let started = crate::frontend::terminal::TerminalUi::start(&session, command, None);
+        terminal_ui = Some(stops.until(started).await?);
     } else if !once {
         let phone = manifest.frontend.phone;
         let addr = addr.unwrap_or_else(|| match phone {
@@ -907,6 +928,10 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
                     // which no hint is looked up by.
                     session.notice(NoticeLevel::Info, format!("What to do: {PROCESS_STOPPED}."));
                 }
+                // The terminal UI gone: nobody is there any more.
+                if let Some(why) = terminal_ui.as_mut().and_then(|ui| ui.ended()) {
+                    break End::UiGone(why);
+                }
                 // The host is `load_plugin`'s while it starts a package (up
                 // to a minute or so): what needs it is looked at a later
                 // tick — the terminal UI's end among it.
@@ -914,7 +939,7 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
                 // A row that fails, stops, or loses its runtime: said once.
                 // (The terminal UI's own row is watched below; a loaded
                 // package's are `Loaded`'s.)
-                for stopped in host_now.stopped(&[ui]) {
+                for stopped in host_now.stopped(&[]) {
                     if reported.insert(stopped.clone()) {
                         tracing::error!("{stopped}");
                         session.notice(NoticeLevel::Error, format!("A plugin stopped: {stopped}"));
@@ -944,9 +969,6 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
                         }
                     });
                 }
-                if terminal && !host_now.is_running(ui) {
-                    break End::UiGone;
-                }
             }
         }
     };
@@ -964,14 +986,18 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
             drop(driving.await);
             (None, running.then_some(by), None)
         }
-        End::UiGone => {
+        End::UiGone(why) => {
             // Nobody is there to quit: the session would wait for ever.
             session.send(ClientMessage::Quit);
             let agent = driving.await.ok();
-            let why = host.lock().await.stopped(&[]).join("; ");
             (agent, None, Some(format!("the terminal UI stopped: {why}")))
         }
     };
+    // The session ended, which the terminal UI was told: the terminal is
+    // this process's again once it left.
+    if let Some(ui) = terminal_ui.take() {
+        ui.stop().await;
+    }
     // `serve` takes no more tasks, its worker stopped, its token's file
     // removed (when still its own); those not done are refused once the
     // watch has seen the runs end (below).
@@ -1066,8 +1092,8 @@ enum End {
         running: bool,
         by: crate::stops::Stop,
     },
-    /// The terminal UI's runtime stopped.
-    UiGone,
+    /// The terminal UI ended, and how.
+    UiGone(String),
 }
 
 /// The gate the manifest asks for, as the host services judge with it: free
@@ -1185,7 +1211,8 @@ fn offerer(plugin: &crate::manifest::Plugin, plan: &plugins::Plan) -> Offerer {
         ),
         PluginKind::Dsh(_) => Offerer::Dsh(plugins::dsh_plugin_rows(plan, &plugin.name)),
         PluginKind::Rutis { .. } => Offerer::Rutis(plugins::row_id(&plugin.name)),
-        PluginKind::Process { .. } => Offerer::Process(plugin.name.clone()),
+        // A UI plugin offers no tools (and allows none).
+        PluginKind::Process { .. } | PluginKind::Ui(_) => Offerer::Process(plugin.name.clone()),
     }
 }
 
@@ -1496,8 +1523,7 @@ struct Started {
 /// The plugins started as `run` starts them: the bridge, the frontend's
 /// services and `ask_owner`'s on `root`, then the runtimes and rows of
 /// `plan`, waited for (the adapters' handlers, each policy plugin's judge,
-/// the services DSH plugins inject). `terminal`: the terminal UI's runtime
-/// too (its row is loaded later).
+/// the services DSH plugins inject).
 #[allow(clippy::too_many_arguments)]
 async fn start(
     root: &Ctx,
@@ -1505,7 +1531,6 @@ async fn start(
     plan: &plugins::Plan,
     layout: &Layout,
     session: &Session,
-    terminal: bool,
     cwd: &Path,
     scratch: Option<&Scratch>,
     once: bool,
@@ -1538,14 +1563,13 @@ async fn start(
     let mut builder = PluginHost::builder();
     // Each runtime and its folder: whose memory is said after each run.
     let mut runtimes: Vec<(String, PathBuf)> = Vec::new();
-    if terminal {
-        // The terminal UI reads the keyboard: its runtime keeps the terminal.
-        // Its folder spelled as a rutis package's is (canonical), so one
-        // started from the same folder is seen as that (`--measure`).
-        let dir = layout.frontend.join("plugins");
-        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
-        builder = builder.node("ui", &dir).terminal("ui");
-        runtimes.push(("ui".into(), dir));
+    // yobuild's own UI plugins: modules the page loads, nothing started.
+    for plugin in &manifest.plugins {
+        if let PluginKind::Ui(name) = &plugin.kind {
+            let builtin = crate::frontend::ui_plugins::builtin(name)
+                .ok_or_else(|| format!("`yobuild:{name}` is not one of yobuild's UI plugins"))?;
+            builtin.add_to(session, &plugin.name);
+        }
     }
     if plan.pi {
         let dir = layout.adapters.join("pi");
@@ -2331,6 +2355,8 @@ pub(crate) fn starts(manifest: &Manifest) -> Vec<Starts<'_>> {
     manifest
         .plugins
         .iter()
+        // A UI plugin starts nothing: a module the page loads.
+        .filter(|p| !matches!(p.kind, PluginKind::Ui(_)))
         .map(|p| match p.kind {
             PluginKind::Dsh(_) => Starts::Plugin(p, dsh),
             _ => Starts::Plugin(p, &[]),
@@ -4627,9 +4653,10 @@ mod tests {
             ),
             ("[extend]\n", false, (false, false)),
             (
+                // A UI plugin is built in: no runtime set for it.
                 "[[plugin]]\nrutis = \"yobuild:todo-plan\"\n",
                 false,
-                (false, true),
+                (false, false),
             ),
             (
                 "[[plugin]]\npi = \"yobuild:confirm-dangerous\"\n",

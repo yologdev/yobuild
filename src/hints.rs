@@ -280,7 +280,7 @@ pub(crate) const HINTS: &[Hint] = &[
         id: "terminal-ui",
         scope: Scope::Start,
         pattern: "the terminal UI stopped",
-        fix: "the terminal UI's runtime died: the log (named on the next line) says why",
+        fix: "the terminal UI's process ended: the log (named on the next line) says why",
     },
     Hint {
         id: "plugin-failed",

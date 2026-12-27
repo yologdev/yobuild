@@ -1,18 +1,18 @@
-// EXPERIMENTAL. A terminal frontend built from pi's UI library (pi-tui), on
-// the `yobuild::frontend` protocol: it connects to the host's `frontend`
-// service, renders what arrives (`receive`), and sends what the user types.
-// Plugins' questions (`uiRequest`) are answered in the editor.
+// A terminal frontend built from pi's UI library (pi-tui), on the
+// `yobuild::frontend` protocol: a program yobuild starts in its terminal
+// (`src/frontend/terminal.rs`). It joins the session over the WebSocket the
+// page uses too (`YOBUILD_UI_URL`, the address with its token), renders what
+// arrives, and sends what the user types. Plugins' questions (`uiRequest`)
+// are answered in the editor.
 //
-// Config: `demo` runs that prompt headless — rendered into memory, the
+// `YOBUILD_UI_DEMO` runs that prompt headless — rendered into memory, the
 // screen printed when the run ends — instead of reading the keyboard.
-// The keyboard is stdin when the host hands the runtime its terminal
-// (`PluginHostBuilder::terminal`, which also keeps the runtime in the
-// terminal's process group); otherwise /dev/tty (macOS / Linux) — in a
-// process group of its own that read would stop the runtime.
+// The keyboard is stdin when it is a terminal, otherwise /dev/tty (macOS /
+// Linux). It must stay in the terminal's process group: in a group of its
+// own that read would stop it.
 
 import * as fs from 'node:fs'
 import * as tty from 'node:tty'
-import { definePlugin } from '@arcships/rutis'
 // The answer parsing and the terminal's text cleaning the page's tests
 // cover (`node --test frontend/web/lib.test.js`).
 import { jsonText, parseAnswer, signInLink, terminalText } from '../web/lib.js'
@@ -28,9 +28,18 @@ import {
   type Terminal,
 } from '@earendil-works/pi-tui'
 
+/** The session's end of the connection. */
+interface Client {
+  receive(message: Message): Promise<void>
+  /** The connection is gone, however: the screen is given back. */
+  closed(): void
+}
+
 interface Frontend {
-  connect(client: { receive(message: Message): Promise<void> }): () => void
+  connect(client: Client): void
   send(message: Record<string, unknown>): Promise<void>
+  /** Leave: the session ended, and this program with it. */
+  leave(): void
 }
 
 type Message = { type: string; [field: string]: any }
@@ -93,12 +102,9 @@ const short = (value: unknown, max = 70) => {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
-export default definePlugin<{ demo?: string }>({
-  inject: ['frontend'],
-  config: { type: 'object', properties: { demo: { type: 'string' } } },
-  apply(ctx, config) {
-    const frontend = ctx.use<Frontend>('frontend')
-    const headless = config.demo !== undefined
+const ui = {
+  start(frontend: Frontend, demo: string | undefined) {
+    const headless = demo !== undefined
     let terminal: Terminal
     if (headless) terminal = new MemoryTerminal()
     else {
@@ -336,6 +342,7 @@ export default definePlugin<{ demo?: string }>({
         case 'closed':
           tui.stop()
           if (!headless) process.stderr.write('yoagent: the session ended\n')
+          frontend.leave()
       }
     }
 
@@ -350,9 +357,60 @@ export default definePlugin<{ demo?: string }>({
       tui.requestRender()
     }
 
-    ctx.effect(frontend.connect({ receive }))
-    ctx.effect(() => tui.stop())
+    frontend.connect({ receive, closed: () => tui.stop() })
     tui.start()
-    if (headless) send({ type: 'prompt', text: config.demo! })
+    if (headless) send({ type: 'prompt', text: demo! })
   },
+}
+
+// The session: one WebSocket, the protocol's messages as JSON text.
+const url = process.env.YOBUILD_UI_URL
+if (!url) {
+  process.stderr.write('yobuild starts the terminal UI itself (`yobuild run` on a manifest with `terminal = true`)\n')
+  process.exit(2)
+}
+const socket = new WebSocket(url)
+let client: Client | undefined
+// Left on the session's word: any other end is yobuild gone.
+let left = false
+const opened = new Promise<void>((resolve, reject) => {
+  socket.addEventListener('open', () => resolve())
+  socket.addEventListener('error', () => reject(new Error('the session could not be reached')))
 })
+// Its failure is said by whoever sends, or by the socket's close.
+opened.catch(() => {})
+// One message at a time, in the order they came.
+let handled: Promise<void> = Promise.resolve()
+socket.addEventListener('message', (event) => {
+  let message: Message
+  try {
+    message = JSON.parse(String(event.data))
+  } catch {
+    return
+  }
+  handled = handled.then(() => client?.receive(message))
+})
+socket.addEventListener('close', () => {
+  void handled.then(() => {
+    client?.closed()
+    if (!left) process.stderr.write('yobuild: the terminal UI lost the session\n')
+    process.exit(left ? 0 : 1)
+  })
+})
+ui.start(
+  {
+    connect(joining) {
+      client = joining
+    },
+    async send(message) {
+      await opened
+      if (socket.readyState !== WebSocket.OPEN) throw new Error('the session is gone')
+      socket.send(JSON.stringify(message))
+    },
+    leave() {
+      left = true
+      socket.close()
+    },
+  },
+  process.env.YOBUILD_UI_DEMO,
+)
