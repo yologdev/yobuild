@@ -174,7 +174,7 @@ fn the_end_says_a_package_as_a_plugin_block_and_what_it_would_share() {
         .contains("\ndsh  = \"dsh-univer-office@0.4.2\"\n"));
     let text = kept_text(&[kept("eslint", &[]), pi.clone()], &files());
     assert!(
-        text.contains("\nIn handoff.toml a pi package runs with the other pi plugins, in the `pi` runtime, its hooks too, its tools under their own names.\n"),
+        text.contains("\nIn handoff.toml a pi package runs as a plugin of its own, its hooks too, its tools under their own names.\n"),
         "{text}"
     );
     assert!(!text.contains("DSH package runs"), "{text}");

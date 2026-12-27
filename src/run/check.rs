@@ -245,6 +245,12 @@ pub struct Entry {
     /// names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<String>,
+    /// A pi package's compatibility report: what it uses that yoagent has
+    /// no place for, and so goes unused (commands, shortcuts, events
+    /// yoagent never fires), as the pi adapter lists it when the package
+    /// loads. Not a problem, not a note: the rest of it works.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
     /// Whether its process runs in the sandbox (`[sandbox]`, design §17):
     /// a plugin's runtime or a stdio server, with the table; never an HTTP
     /// server (nothing of it runs here).
@@ -652,6 +658,12 @@ impl Report {
                     entry.environment.join(", ")
                 ));
             }
+            if !entry.ignored.is_empty() {
+                out.push_str(&format!(
+                    "  not available in yoagent (ignored): {}\n",
+                    entry.ignored.join("; ")
+                ));
+            }
             if !entry.install_scripts.is_empty() {
                 out.push_str(&format!(
                     "  install scripts not run: {}\n",
@@ -787,10 +799,10 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
         && manifest
             .plugins
             .iter()
-            .any(|p| matches!(p.kind, PluginKind::Pi(_) | PluginKind::Dsh(_)));
+            .any(|p| matches!(p.kind, PluginKind::Dsh(_)));
     // Each entry's, when they differ: a plugin whose `config` refers to one
-    // still gets it there (beside "it is given"), and a pi or DSH plugin's
-    // probe alone gets them empty.
+    // still gets it there (beside "it is given"), and a DSH plugin's probe
+    // alone gets them empty (a pi plugin is checked as `run` starts it).
     let withheld_notes = super::withheld_from(&manifest, &withheld);
     for (name, lost) in withheld_notes.clone() {
         let plugin = manifest.plugins.iter().find(|p| p.name == name);
@@ -807,9 +819,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 filled.join(", ")
             ));
         }
-        if probed
-            && plugin.is_some_and(|p| matches!(p.kind, PluginKind::Pi(_) | PluginKind::Dsh(_)))
-        {
+        if probed && plugin.is_some_and(|p| matches!(p.kind, PluginKind::Dsh(_))) {
             note.push_str("; its probe alone gets them empty");
         }
         // Its code reading one is said here, not in a note of its own.
@@ -835,7 +845,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
     agent_notes.extend(
         super::environment_note(&manifest, vars(), cfg!(unix)).map(|note| match probed {
             true => format!(
-                "{note} (`check`'s pi and DSH plugins probed alone get what is left out set empty instead)"
+                "{note} (`check`'s DSH plugins probed alone get what is left out set empty instead)"
             ),
             false => note,
         }),
@@ -1020,13 +1030,13 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 .map(|e| e.environment())
                 .unwrap_or_default(),
             // (A UI plugin runs only in the page: nothing to confine.)
+            ignored: Vec::new(),
             confined: plan.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         };
-        // With `[sandbox]` nothing runs outside it: the pi and DSH probes
-        // alone, which yoagent-rutis starts, cannot be confined.
-        let unconfined_probe =
-            plan.sandbox.is_some() && matches!(plugin.kind, PluginKind::Pi(_) | PluginKind::Dsh(_));
+        // With `[sandbox]` nothing runs outside it: the DSH probe alone,
+        // which yoagent-rutis starts, cannot be confined.
+        let unconfined_probe = plan.sandbox.is_some() && matches!(plugin.kind, PluginKind::Dsh(_));
         if unconfined_probe {
             entry.checked_alone = false;
             entry.notes.push(UNCONFINED_PROBE.into());
@@ -1036,31 +1046,18 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 if let Source::Package(p) = source {
                     entry.install_scripts = scripts.of(Set::Pi, p.name());
                 }
-                if unconfined_probe {
-                    Vec::new()
-                } else {
-                    let files: Vec<String> = plan
-                        .pi_files
-                        .iter()
-                        .filter(|(name, _)| *name == plugin.name)
-                        .flat_map(|(_, files)| files.iter().map(|f| f.display().to_string()))
-                        .collect();
-                    let report = yoagent_rutis::probe::pi_with(
-                        &layout.adapters,
-                        &cwd,
-                        &files,
-                        &[],
-                        None,
-                        &probe_options(plugin),
-                    )
-                    .await;
-                    entry.problems.extend(report.problem().map(Problem::new));
-                    for builtin in &report.without {
-                        entry.problems.push(Problem::new(format!(
-                        "its tool `{builtin}` is named like yoagent's built-in: `run` refuses it"
-                    )));
+                // A process of its own, as `run` starts it (the pi host):
+                // its tools are a run's, so one run's are asked for.
+                let home = home.as_deref();
+                match process_alone(&manifest, plugin, &session, &cwd, &plan, home).await {
+                    Ok(alone) => {
+                        process_schemas.extend(alone.schemas);
+                        alone.tools
                     }
-                    report.tools
+                    Err(e) => {
+                        entry.problems.push(Problem::new(e.to_string()));
+                        Vec::new()
+                    }
                 }
             }
             PluginKind::Dsh(source) => {
@@ -1199,6 +1196,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             install_scripts: Vec::new(),
             grants: Vec::new(),
             environment: super::Starts::Server(server).environment(),
+            ignored: Vec::new(),
             confined: plan.sandbox.is_some() && ecosystem == Ecosystem::Stdio,
             tier: Tier::of_server(server),
         };
@@ -1305,9 +1303,19 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
     drop(watching);
     let seen = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
     for (plugin, note) in seen {
-        match plugin.and_then(|name| entries.iter_mut().find(|e| e.name == name)) {
-            Some(entry) => entry.notes.push(note),
-            None => agent.notes.push(note),
+        let entry = plugin.and_then(|name| entries.iter_mut().find(|e| e.name == name));
+        // A pi package's compatibility report: its own list, not a note.
+        match (entry, note.strip_prefix(super::plugin_log::IGNORED)) {
+            (Some(entry), Some(ignored)) => {
+                for part in ignored.split("; ") {
+                    if !entry.ignored.iter().any(|i| i == part) {
+                        entry.ignored.push(part.to_owned());
+                    }
+                }
+            }
+            (Some(entry), None) => entry.notes.push(note),
+            (None, Some(_)) => {}
+            (None, None) => agent.notes.push(note),
         }
     }
     // Each tool seen with its description and arguments' schema.
@@ -1407,6 +1415,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
             install_scripts: Vec::new(),
             grants: plugin.grants.said(),
             environment: environment(&plugin.name),
+            ignored: Vec::new(),
             confined: manifest.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         });
@@ -1438,6 +1447,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
             install_scripts: Vec::new(),
             grants: Vec::new(),
             environment: super::Starts::Server(server).environment(),
+            ignored: Vec::new(),
             confined: manifest.sandbox.is_some() && ecosystem == Ecosystem::Stdio,
             tier: Tier::of_server(server),
         });
@@ -1621,7 +1631,7 @@ async fn process_alone(
         cwd,
         super::gate(&alone, session, cwd, None),
         false,
-        &[],
+        &plan.pi_names(),
     ));
     let ask_owner = alone
         .builtins
@@ -1633,13 +1643,21 @@ async fn process_alone(
         host,
         ask_owner,
         home,
+        pi: &plan
+            .pi_plugins
+            .iter()
+            .filter(|(name, _)| *name == plugin.name)
+            .cloned()
+            .collect::<Vec<_>>(),
+        pi_adapter: &plan.pi_adapter,
+        session,
     })
     .await?;
     let started = processes
         .get(&plugin.name)
         .ok_or_else(|| format!("plugin {}: it was not started", plugin.name))?;
     let info = started.info();
-    let found = ProcessAlone {
+    let mut found = ProcessAlone {
         hooks: process::hooks_of(started)
             .into_iter()
             .map(str::to_owned)
@@ -1656,7 +1674,19 @@ async fn process_alone(
             })
             .collect(),
     };
+    // A pi plugin's tools are each run's (the pi adapter lists them as a
+    // run starts): one run's.
+    let offered = match plugin.kind {
+        PluginKind::Pi(_) => process_offered(&processes).await,
+        _ => Ok(Vec::new()),
+    };
     processes.close().await;
+    for tool in offered? {
+        found.tools.push(tool.name.clone());
+        found
+            .schemas
+            .insert(tool.name, (tool.description, tool.parameters));
+    }
     Ok(found)
 }
 
@@ -2213,6 +2243,7 @@ mod tests {
             install_scripts: Vec::new(),
             grants: Vec::new(),
             environment: Vec::new(),
+            ignored: Vec::new(),
             confined: false,
             tier: Tier::Container,
         }

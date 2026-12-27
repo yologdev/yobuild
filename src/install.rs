@@ -328,6 +328,35 @@ pub(crate) fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), BoxEr
     std::fs::write(path, contents).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
+/// The pi builder's checksum (design §19, step D): what turns a pi package
+/// into a plugin — yobuild's pi host and the pi adapter it runs, with the
+/// adapter's own packages (pi's). A lock's `pi` set records it as its
+/// `base` when it is resolved: a lock recording another was made by another
+/// builder.
+fn pi_checksum(adapters: &Path) -> Result<String, BoxError> {
+    let pi = adapters.join("pi");
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    for (name, bytes) in crate::run::builder_files() {
+        parts.push(name.as_bytes().to_vec());
+        parts.push(bytes.to_vec());
+    }
+    for name in [
+        "pi-extensions-adapter.ts", "resolve-package.mjs", "package.json", "package-lock.json",
+    ] {
+        parts.push(name.as_bytes().to_vec());
+        parts.push(read(&pi.join(name))?);
+    }
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    Ok(sha256_hex(&parts))
+}
+
+/// What a lock's `pi` set is compared with: the builder's checksum when
+/// the set records one (a lock from before step D records none, and is
+/// taken as it is).
+fn pi_base<'a>(previous: Option<&SetLock>, now: Option<&'a String>) -> Option<&'a String> {
+    previous.and_then(|p| p.base.as_ref()).and(now)
+}
+
 /// The DSH base's checksum: its `package.json` and lock.
 fn base_checksum(adapters: &Path) -> Result<String, BoxError> {
     let dsh = adapters.join("dsh");
@@ -366,7 +395,13 @@ fn hash(set: Set, entry: &SetLock, adapters: &Path) -> Result<String, BoxError> 
     // What decides the folder's content: npm's packages and the base, not
     // which of them the manifest asked for (two agents pinning the DSH
     // base's own packages share one folder).
-    let entry = canonical(&json!({ "base": entry.base, "packages": entry.packages }));
+    // (The `pi` set's `base` is the builder's checksum, not npm's: the
+    // folder holds the packages alone, so it is left out.)
+    let base = match set {
+        Set::Pi => &None,
+        _ => &entry.base,
+    };
+    let entry = canonical(&json!({ "base": base, "packages": entry.packages }));
     let files = match set {
         Set::Dsh => {
             let dsh = adapters.join("dsh");
@@ -1219,6 +1254,13 @@ pub fn install(
         true => Some(base_checksum(adapters)?),
         false => None,
     };
+    // The pi builder's, read only where it is used: for a lock that
+    // records one, and when the `pi` set is resolved.
+    let recorded = lock.sets.get(&Set::Pi).is_some_and(|p| p.base.is_some());
+    let builder = match recorded && pins.contains_key(&Set::Pi) {
+        true => Some(pi_checksum(adapters)?),
+        false => None,
+    };
     let unneeded: Vec<Set> = lock
         .sets
         .keys()
@@ -1243,9 +1285,31 @@ pub fn install(
     }
     for (set, wanted) in &pins {
         let previous = lock.sets.get(set);
-        let base = (*set == Set::Dsh).then_some(base.as_ref()).flatten();
+        let base = match set {
+            Set::Dsh => base.as_ref(),
+            Set::Pi => pi_base(previous, builder.as_ref()),
+            _ => None,
+        };
         let Some(why) = stale(previous, wanted, base) else {
             continue;
+        };
+        // The pins as they were and the set sound: only the builder
+        // differs. npm's packages are kept as locked (the builder is
+        // yobuild's own, not npm's), and the lock records this builder.
+        let rebuilt = match previous {
+            Some(p)
+                if *set == Set::Pi
+                    && p.requested == *wanted
+                    && p.base.as_ref() != base
+                    && unsound(p).is_none() =>
+            {
+                Some(p.clone())
+            }
+            _ => None,
+        };
+        let why = match rebuilt {
+            Some(_) => "was built by another yobuild's pi builder".to_owned(),
+            None => why,
         };
         if locked {
             return Err(format!(
@@ -1255,8 +1319,21 @@ pub fn install(
             )
             .into());
         }
-        let entry = resolve(*set, wanted, adapters, &[], false, &NpmRun::default())
+        if let Some(mut entry) = rebuilt {
+            entry.base = builder.clone();
+            installed.said.push(format!(
+                "{}: `pi` is now built by this yobuild's pi builder (its packages as locked)",
+                file_name(&path)
+            ));
+            lock.sets.insert(*set, entry);
+            continue;
+        }
+        let mut entry = resolve(*set, wanted, adapters, &[], false, &NpmRun::default())
             .map_err(|e| format!("resolving the `{}` set: {e}", set.name()))?;
+        // Built by this yobuild's pi builder: recorded.
+        if *set == Set::Pi {
+            entry.base = Some(pi_checksum(adapters)?);
+        }
         let verb = match previous {
             Some(_) => "resolved again",
             None => "resolved",
@@ -1811,6 +1888,18 @@ mod tests {
         assert!(stale(Some(&entry), &other, None)
             .unwrap()
             .starts_with("is not current"));
+        // The pi builder: compared only when the lock records one.
+        let (old, now) = ("old".to_owned(), "now".to_owned());
+        assert_eq!(pi_base(Some(&entry), Some(&now)), None);
+        let mut built = entry.clone();
+        built.base = Some(old.clone());
+        assert_eq!(pi_base(Some(&built), Some(&now)), Some(&now));
+        assert!(stale(Some(&built), &wanted, pi_base(Some(&built), Some(&now))).is_some());
+        assert_eq!(
+            stale(Some(&built), &wanted, pi_base(Some(&built), Some(&old))),
+            None
+        );
+        assert_eq!(pi_base(None, Some(&now)), None);
         // The DSH base: another checksum makes it stale; the same does not.
         let mut dsh = entry.clone();
         dsh.base = Some("aaa".into());

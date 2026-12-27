@@ -1002,7 +1002,7 @@ async fn a_pi_package_runs_restricted_with_its_tools_only() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("In agent.toml a pi package runs with the other pi plugins, in the `pi` runtime, its hooks too, its tools under their own names.\n"),
+        stderr.contains("In agent.toml a pi package runs as a plugin of its own, its hooks too, its tools under their own names.\n"),
         "{stderr}"
     );
     assert!(

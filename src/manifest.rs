@@ -1363,7 +1363,7 @@ impl Manifest {
                 }
                 if let Some(first) = first.filter(|f| f.grants.env != plugin.grants.env) {
                     let m = format!(
-                        "every pi extension runs in one runtime, whose environment is theirs together: give each pi plugin the same `env` grant or none ({})",
+                        "every pi plugin gets the same environment: give each pi plugin the same `env` grant or none ({})",
                         env_differ(first, &plugin)
                     );
                     return Err(located((grants_at.unwrap_or(span), m)));

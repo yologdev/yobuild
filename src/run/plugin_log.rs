@@ -47,6 +47,7 @@ pub fn layer<S: Subscriber>() -> Filtered<impl Layer<S>, Targets, S> {
     PluginLines.with_filter(
         Targets::new()
             .with_target("yoagent_rutis::plugin", Level::INFO)
+            .with_target(yoagent_plugins::PLUGIN_LOG_TARGET, Level::INFO)
             .with_target(PLUGIN_ERRORS, Level::WARN),
     )
 }
@@ -69,33 +70,49 @@ impl<S: Subscriber> Layer<S> for PluginLines {
         let Some((_, sink)) = sink().clone() else {
             return;
         };
-        let mut message = Message(String::new());
+        let mut message = Message::default();
         event.record(&mut message);
         let row = rutis_bridge::session::caller_row();
-        let rutis = event.metadata().target() == PLUGIN_ERRORS;
+        let target = event.metadata().target();
+        // A process plugin's line (`yoagent-plugins`): its row is its
+        // plugin's, by the name it gave itself — yobuild's pi host gives its
+        // manifest name.
+        let process = (target == yoagent_plugins::PLUGIN_LOG_TARGET)
+            .then(|| super::plugins::row_id(&message.plugin));
         sink(&Line {
-            row: match rutis {
-                true => Some(RUTIS),
-                false => row.as_ref().map(|r| r.id()),
+            row: match (target == PLUGIN_ERRORS, &process) {
+                (true, _) => Some(RUTIS),
+                (false, Some(row)) => Some(row),
+                (false, None) => row.as_ref().map(|r| r.id()),
             },
             level: *event.metadata().level(),
-            text: &message.0,
+            text: &message.text,
         });
     }
 }
 
-struct Message(String);
+/// An event's message, and its `plugin` field when it has one.
+#[derive(Default)]
+struct Message {
+    text: String,
+    plugin: String,
+}
 
 impl Visit for Message {
     fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "message" {
-            self.0 = value.to_owned();
+        match field.name() {
+            "message" => self.text = value.to_owned(),
+            "plugin" => self.plugin = value.to_owned(),
+            _ => {}
         }
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}");
+        match field.name() {
+            "message" => self.text = format!("{value:?}"),
+            // (A `&str` field recorded through `Debug`: quoted.)
+            "plugin" => self.plugin = format!("{value:?}").trim_matches('"').to_owned(),
+            _ => {}
         }
     }
 }
@@ -139,6 +156,8 @@ pub(crate) struct Said {
     /// Each pi extension file — as planned and canonical — and its
     /// plugin's name.
     files: Vec<(PathBuf, String)>,
+    /// The pi plugins' processes, as their lines' rows name them.
+    pi_rows: Vec<String>,
     /// The pi plugins are told the model (`model = "info"`, on all or none).
     model: bool,
     /// `check`'s reading ([`Said::checking`]): each pi plugin's grants.
@@ -153,6 +172,10 @@ pub(crate) struct PiGrants {
     pub trust: bool,
     pub exec: bool,
 }
+
+/// How a note that is `check`'s compatibility report begins
+/// ([`Said::ignored`]).
+pub(crate) const IGNORED: &str = "not available in yoagent, ignored: ";
 
 /// A note: the plugin it is about, when a pi line names one's file; the
 /// text.
@@ -174,6 +197,10 @@ impl Said {
             .collect();
         Said {
             files,
+            pi_rows: pi_files
+                .iter()
+                .map(|(name, _)| super::plugins::row_id(name))
+                .collect(),
             model,
             checking: None,
             said: Mutex::default(),
@@ -205,6 +232,10 @@ impl Said {
         // extension starts, the model in a run); anything else by its text.
         let (note, key) = match line.row {
             Some(PI_ROW) => self.pi(line.text),
+            // A pi plugin's own process (`pi-host.mjs`).
+            Some(row) if self.pi_rows.iter().any(|r| r == row) => {
+                self.ignored(row, line.text).or_else(|| self.pi(line.text))
+            }
             Some(DSH_HOST_ROW) if line.level <= Level::WARN => {
                 dsh_host(line.text).and_then(|text| keyed(None, text))
             }
@@ -224,6 +255,17 @@ impl Said {
             .as_ref()
             .and_then(|name| grants.iter().find(|g| g.plugin == *name));
         Some(found.map_or((false, false), |g| (g.trust, g.exec)))
+    }
+
+    /// What a pi plugin's package uses that yoagent has no place for, as
+    /// the pi adapter lists it when it loads (commands, shortcuts, events
+    /// yoagent never fires): `check`'s compatibility report, said as a note
+    /// beginning [`IGNORED`]. `None` in `run`, and for any other line.
+    fn ignored(&self, row: &str, line: &str) -> Option<(Note, String)> {
+        self.checking.as_ref()?;
+        let plugin = super::plugins::plugin_of(row)?;
+        let rest = line.strip_prefix("[pi] not available in yoagent, ignored: ")?;
+        keyed(Some(plugin.to_owned()), format!("{IGNORED}{rest}"))
     }
 
     /// The note for a pi line, and the key it is said once by.

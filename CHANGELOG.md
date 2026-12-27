@@ -34,6 +34,36 @@ next release). The DSH base is unchanged.
   nothing is installed or started for them, so an agent whose only
   plugins they are needs no Node. `policy`, `allow`, `grants` and
   `config` on one are refused.
+- **A pi plugin is a process of its own.** Each `pi = …` entry now runs
+  as one yoagent plugin: yobuild's pi host starts the pi adapter,
+  unchanged, for that entry's extensions alone, where every pi plugin
+  shared one runtime before. Nothing changes in a blueprint. What
+  follows from it:
+  - one pi plugin cannot reach another's tools, state or grants (they
+    met in one process before); a pi tool's own calls
+    (`ctx.executeTool`) reach its own package's tools only, as before;
+  - `check` starts a pi plugin alone exactly as `run` does — with its
+    grants, its environment and, with `[sandbox]`, confined (it was a
+    separate, unconfined probe before, skipped under `[sandbox]`);
+  - `check` lists what a pi package uses that yoagent has no place for
+    (commands, shortcuts, events yoagent never fires) under the entry:
+    `not available in yoagent (ignored): …`, `ignored` in `--json`;
+  - `--measure` names a pi plugin's time and memory by its entry
+    (`plugin:<name>`), not `pi-extensions` and `pi`;
+  - each pi plugin costs a Node process (about 240 MB with pi's own
+    packages loaded);
+  - a pi extension's wake, dialog or gated `pi.exec` while it loads
+    (pi's `session_start`) reaches the host only for a plugin granted
+    `exec = "gate"`;
+  - an `after_tool` handler that clears a result's `details` leaves
+    them as they were (the plugin protocol reads "none" as
+    "unchanged").
+- **A lock's `pi` set records the pi builder** it was resolved with (its
+  `base`, as the `dsh` set records the DSH base). A lock that records
+  another builder is refused by `--locked` ("was built by another
+  yobuild's pi builder"); without it the lock is rewritten with this
+  builder, its packages as locked; a lock from
+  before records none and is taken as it is.
 - **Prices.** yoagent bundles no prices since 0.28. yobuild now carries
   its own table (every model yoagent has a preset for, and DeepSeek's and
   Meta's), which a manifest's `budget_usd` is checked against, offline.

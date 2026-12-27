@@ -32,7 +32,7 @@ use yoagent_plugins::{Hook, HostCall, HostError, HostFunction, Plugin, PluginOpt
 
 use super::{host, BoxError};
 use crate::builtins::{AskOwner, Question};
-use crate::frontend::session::UI_TIMEOUT;
+use crate::frontend::session::{Session, UI_TIMEOUT};
 use crate::manifest::{Manifest, PluginKind, Program};
 
 /// The SDK files, as `sdk/` in the repository holds them.
@@ -56,6 +56,16 @@ pub(crate) const SDK_FILES: &[(&str, &[u8])] = &[
     (
         "python/yoagent_plugin.py",
         include_bytes!("../../sdk/python/yoagent_plugin.py"),
+    ),
+    // The pi builder's host (`builder/pi/`): what runs the pi adapter as a
+    // plugin of this protocol.
+    (
+        "pi/pi-host.mjs",
+        include_bytes!("../../builder/pi/pi-host.mjs"),
+    ),
+    (
+        "pi/rutis-compat.mjs",
+        include_bytes!("../../builder/pi/rutis-compat.mjs"),
     ),
 ];
 
@@ -180,6 +190,21 @@ fn command(
 }
 
 /// The host functions a plugin may be granted, by name.
+/// The host functions a pi plugin's host is given (`pi-host.mjs`): pi's
+/// dialogs always; the gate's judgement and question with `exec = "gate"`;
+/// a wake with `wake`.
+pub(crate) fn pi_functions(plugin: &crate::manifest::Plugin) -> Vec<&'static str> {
+    let grants = &plugin.grants;
+    let mut names = vec!["ui.request", "ui.withdraw"];
+    if grants.exec == crate::manifest::ExecGrant::Gate {
+        names.extend(["approval.judge", "approval.ask"]);
+    }
+    if grants.wake {
+        names.push("session.wake");
+    }
+    names
+}
+
 pub(crate) const FUNCTIONS: [&str; 9] = [
     "config", "workspace.cwd", "workspace.trusted", "session.info", "session.model",
     "session.wake", "approval.judge", "approval.ask", "ask_owner.ask",
@@ -213,6 +238,9 @@ struct Function {
     host: Arc<host::Host>,
     ask_owner: Option<AskOwner>,
     config: Arc<Map<String, Json>>,
+    /// A pi plugin's: its first extension file (how the host services
+    /// find a pi plugin) and the session its dialogs are asked in.
+    pi: Option<(String, Session)>,
 }
 
 /// A call's arguments, an object (or none) holding only `keys`.
@@ -244,6 +272,9 @@ fn arguments(name: &str, given: &Json, keys: &[&str]) -> Result<Map<String, Json
 #[async_trait::async_trait]
 impl HostFunction for Function {
     async fn call(&self, call: HostCall<'_>) -> Result<Json, HostError> {
+        if let Some((file, session)) = &self.pi {
+            return self.pi(&call, file, session).await;
+        }
         let value = match self.name {
             "config" => {
                 arguments(call.name, call.arguments, &[])?;
@@ -281,6 +312,55 @@ impl HostFunction for Function {
 }
 
 impl Function {
+    /// A pi plugin's call (`pi-host.mjs`, yobuild's own code): pi's dialogs
+    /// through the session, the rest through the host services as the pi
+    /// adapter's rows reached them — the extension named by its file.
+    async fn pi(
+        &self,
+        call: &HostCall<'_>,
+        file: &str,
+        session: &Session,
+    ) -> Result<Json, HostError> {
+        use super::plugins::{PI_HOST_APPROVAL, PI_HOST_SESSION};
+        let take = |keys: &[&str]| -> Result<Vec<Json>, HostError> {
+            let mut given = arguments(call.name, call.arguments, keys)?;
+            Ok(keys
+                .iter()
+                .map(|key| given.remove(*key).unwrap_or(Json::Null))
+                .collect())
+        };
+        let file = || Json::String(file.to_owned());
+        let value = match self.name {
+            "ui.request" => {
+                crate::frontend::services::ui(session, "request", take(&["request", "timeoutMs"])?)
+                    .await
+            }
+            "ui.withdraw" => {
+                crate::frontend::services::ui(session, "withdraw", take(&["key"])?).await
+            }
+            "approval.judge" => {
+                let mut list = take(&["argv", "cwd"])?;
+                if list.last().is_some_and(Json::is_null) {
+                    list.pop();
+                }
+                host::call_from(&self.host, PI_HOST_APPROVAL, host::APPROVAL, "judge", list).await
+            }
+            "approval.ask" => {
+                let mut list = take(&["question", "details"])?;
+                list.push(file());
+                host::call_from(&self.host, PI_HOST_APPROVAL, host::APPROVAL, "ask", list).await
+            }
+            "session.wake" => {
+                let mut list = take(&["text"])?;
+                list.push(file());
+                host::call_from(&self.host, PI_HOST_SESSION, host::SESSION, "wake", list).await
+            }
+            other => Err(format!("no host function `{other}`")),
+        }
+        .map_err(HostError::new)?;
+        Ok(json!({ "value": value }))
+    }
+
     /// `ask_owner.ask { question, why?, options? }`: `#N` at once; the
     /// answer reaches the agent as steering, named as this plugin's.
     fn ask_owner(&self, call: &HostCall<'_>) -> Result<Json, HostError> {
@@ -484,6 +564,11 @@ pub(crate) struct Starting<'a> {
     pub ask_owner: Option<AskOwner>,
     /// The cache's home, for the SDK files (none: a temporary folder).
     pub home: Option<&'a Path>,
+    /// The pi plugins, each with the pi adapter's config for it
+    /// (`Plan::pi_plugins`), and the adapter's folder.
+    pub pi: &'a [(String, Json)],
+    pub pi_adapter: &'a Path,
+    pub session: &'a Session,
 }
 
 /// The manifest's `plugin = …` entries, started.
@@ -492,6 +577,43 @@ pub(crate) struct Processes {
     running: Vec<Running>,
     offered: Arc<Offered>,
     _sdk: Option<Sdk>,
+    /// The pi plugins' config files, kept while they run.
+    _built: Option<tempfile::TempDir>,
+    /// Each pi plugin's label and the folder its process is found by.
+    folders: Vec<(String, PathBuf)>,
+}
+
+/// A hook's limit, as the library's own.
+const HOOK_TIME: Duration = Duration::from_secs(30);
+
+/// How long a pi plugin has to exit as the session ends: the pi adapter
+/// drains its observers (5 s) before the extensions' `session_shutdown`.
+const PI_CLOSE_TIME: Duration = Duration::from_secs(8);
+
+/// How long a pi plugin's extensions have to load ([`load_pi`]).
+const PI_LOAD_TIME: Duration = Duration::from_secs(120);
+
+/// Has the pi host of `plugin` load its extensions (`pi-host.mjs`,
+/// "Loading"): a run of its own whose input is `word`; why they did not
+/// load.
+async fn load_pi(plugin: &Plugin, word: &str) -> Result<(), String> {
+    use yoagent::extension::RunEnd;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let prompt = [yoagent::Message::user(word)];
+    let run = RunContext::new("yobuild-load", &prompt, &cancel);
+    let mut hooks = plugin
+        .start_run(&run)
+        .await
+        .map_err(|e| format!("its loading run did not start: {e}"))?;
+    let prompts = [yoagent::AgentMessage::Llm(prompt[0].clone())];
+    let verdict = hooks.on_input(&InputContext::new(word, &prompts)).await;
+    hooks
+        .finish(&RunOutcome::new(RunEnd::Completed, None))
+        .await;
+    match verdict {
+        InputDecision::Reject(why) => Err(why),
+        _ => Ok(()),
+    }
 }
 
 /// The manifest's `plugin = …` entries, each with its file.
@@ -541,8 +663,11 @@ impl Processes {
             host,
             ask_owner,
             home,
+            pi,
+            pi_adapter,
+            session,
         } = starting;
-        if files(manifest).next().is_none() {
+        if files(manifest).next().is_none() && pi.is_empty() {
             return Ok(Processes::default());
         }
         // The cache's home when there is one (the binary's), else a
@@ -556,21 +681,104 @@ impl Processes {
             running: Vec::new(),
             offered: Arc::default(),
             _sdk: None,
+            _built: None,
+            folders: Vec::new(),
         };
-        for (plugin, path) in files(manifest) {
+        let built = match pi.is_empty() {
+            true => None,
+            // Each pi plugin's start file: under the cache's home, which
+            // no confined plugin can write (the sandbox leaves the temp
+            // folders writable: there, one plugin could put its own
+            // adapter in the file of the next); 0700, removed at the end.
+            false => Some(match &home {
+                Some(home) => {
+                    let parent = home.join("runtime").join("starts");
+                    std::fs::create_dir_all(&parent)
+                        .map_err(|e| format!("{}: {e}", parent.display()))?;
+                    // (What a killed yobuild left: named so that the
+                    // cache's own cleaning takes it, an hour old. A start
+                    // file is read once, as its plugin starts.)
+                    crate::install::remove_old_partials(&parent);
+                    let folder = tempfile::Builder::new()
+                        .prefix("pi.partial-")
+                        .tempdir_in(&parent)
+                        .map_err(|e| format!("{}: {e}", parent.display()))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let private = std::fs::Permissions::from_mode(0o700);
+                        std::fs::set_permissions(folder.path(), private)
+                            .map_err(|e| format!("{}: {e}", folder.path().display()))?;
+                    }
+                    folder
+                }
+                None => tempfile::tempdir()?,
+            }),
+        };
+        // In the manifest's order, whatever their kind: a plugin's hooks
+        // run in the order the plugins are listed.
+        let entries = manifest.plugins.iter().filter_map(|p| match &p.kind {
+            PluginKind::Process { path } => Some((p, path.clone(), None)),
+            PluginKind::Pi(_) => pi
+                .iter()
+                .find(|(name, _)| *name == p.name)
+                .map(|(_, config)| (p, sdk.dir.join("pi").join("pi-host.mjs"), Some(config))),
+            _ => None,
+        });
+        for (plugin, path, pi_config) in entries {
+            let path = path.as_path();
             let failed = |e: String| -> BoxError { format!("plugin {}: {e}", plugin.name).into() };
-            if let Some(why) = not_startable(path) {
-                return Err(failed(why));
+            if pi_config.is_none() {
+                if let Some(why) = not_startable(path) {
+                    return Err(failed(why));
+                }
             }
             let lookup = |name: &str| std::env::var(name).ok();
-            let config = plugin
-                .config_with(lookup)
-                .map_err(|e| failed(e.to_string()))?
-                .unwrap_or_default();
+            let config = match pi_config {
+                Some(_) => Map::new(),
+                None => plugin
+                    .config_with(lookup)
+                    .map_err(|e| failed(e.to_string()))?
+                    .unwrap_or_default(),
+            };
             let passes = |name: &str| plugin.grants.passes(name);
             let passed = |name: &str| passes(name).then(|| lookup(name)).flatten();
-            let (program, args, env) =
+            let (program, mut args, env) =
                 command(path, &sdk.dir, passed).map_err(|e| failed(e.to_string()))?;
+            // A pi plugin: the pi host, told its adapter and its config in a
+            // file of its own.
+            let mut pi_file = None;
+            let mut pi_load = None;
+            if let (Some(pi_config), Some(built)) = (pi_config, &built) {
+                let adapter = pi_adapter.join("pi-extensions-adapter.ts");
+                // (Named `package.json` in a folder of its own: how
+                // `measure` finds a runtime's process, by its last argument.)
+                let folder = built.path().join(processes.running.len().to_string());
+                std::fs::create_dir(&folder)
+                    .map_err(|e| failed(format!("{}: {e}", folder.display())))?;
+                let file = folder.join("package.json");
+                processes.folders.push((label(&plugin.name), folder));
+                let mut start =
+                    json!({ "name": plugin.name, "adapter": adapter, "config": pi_config });
+                // Granted the gate: `pi.exec` is judged from pi's
+                // `session_start` on, so the extensions load in a request
+                // (`load_pi`), where the pi host reaches its host.
+                if plugin.grants.exec == crate::manifest::ExecGrant::Gate {
+                    let word = uuid::Uuid::new_v4().simple().to_string();
+                    start["load"] = json!(word);
+                    pi_load = Some(word);
+                }
+                std::fs::write(&file, start.to_string())
+                    .map_err(|e| failed(format!("{}: {e}", file.display())))?;
+                args.push(
+                    file.to_str()
+                        .ok_or_else(|| {
+                            failed(format!("{}: a path that is not UTF-8", file.display()))
+                        })?
+                        .to_owned(),
+                );
+                pi_file = pi_config["extensions"][0].as_str().map(str::to_owned);
+            }
             // A credential its grant names is handed over, not taken out.
             let withheld: Vec<String> = withheld.iter().filter(|n| !passes(n)).cloned().collect();
             let (program, args, env) = super::confined(
@@ -584,19 +792,34 @@ impl Processes {
             let mut options = PluginOptions::new()
                 .own_process_group(true)
                 .with_initialize_timeout(START_TIME);
-            for name in functions(plugin, ask_owner.is_some()) {
+            let names = match pi_config {
+                Some(_) => pi_functions(plugin),
+                None => functions(plugin, ask_owner.is_some()),
+            };
+            // A pi tool may ask its user, who answers in their own time.
+            let mut tools_unbounded = false;
+            if pi_config.is_some() {
+                tools_unbounded = true;
+            }
+            for name in names {
                 let function = Function {
                     name,
                     plugin: plugin.name.clone(),
                     host: host.clone(),
                     ask_owner: ask_owner.clone(),
                     config: config.clone(),
+                    pi: pi_file.clone().map(|file| (file, session.clone())),
                 };
                 options = options.host_function(name, function);
             }
-            let started = Plugin::spawn_with(command, options)
-                .await
-                .map_err(|e| failed(format!("it did not start ({}): {e}", path.display())))?;
+            let started =
+                Plugin::spawn_with(command, options)
+                    .await
+                    .map_err(|e| match pi_config {
+                        // (The pi host is yobuild's own file: not the plugin's.)
+                        Some(_) => failed(format!("it did not start: {e}")),
+                        None => failed(format!("it did not start ({}): {e}", path.display())),
+                    })?;
             if plugin.policy && !started.info().has(Hook::BeforeTool) {
                 started.close(Duration::ZERO).await;
                 return Err(failed(
@@ -618,6 +841,22 @@ impl Processes {
                     .with_timeout_for(Hook::BeforeTool, Some(UI_TIMEOUT + Duration::from_secs(30))),
                 false => started,
             };
+            let started = match tools_unbounded {
+                true => started.with_tool_timeout(None),
+                false => started,
+            };
+            let started = match &pi_load {
+                Some(word) => {
+                    let started = started.with_timeout_for(Hook::Input, Some(PI_LOAD_TIME));
+                    if let Err(why) = load_pi(&started, word).await {
+                        started.close(Duration::ZERO).await;
+                        return Err(failed(format!("it did not start: {why}")));
+                    }
+                    // (The loading limit was the load's alone.)
+                    started.with_timeout_for(Hook::Input, Some(HOOK_TIME))
+                }
+                None => started,
+            };
             tracing::info!(
                 "plugin {}: started as `{}` (hooks: {}; tools: {})",
                 plugin.name,
@@ -638,7 +877,14 @@ impl Processes {
             });
         }
         processes._sdk = Some(sdk);
+        processes._built = built;
         Ok(processes)
+    }
+
+    /// The processes whose memory can be read, as `measure` takes
+    /// runtimes: each by the folder its last argument names.
+    pub(crate) fn folders(&self) -> Vec<(String, PathBuf)> {
+        self.folders.clone()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -703,7 +949,13 @@ impl Processes {
 
     /// End every plugin, each given a moment to exit on its own.
     pub(crate) async fn close(&self) {
-        let closing = self.running.iter().map(|r| r.plugin.close(CLOSE_TIME));
+        let closing = self.running.iter().map(|r| {
+            let pi = self
+                .folders
+                .iter()
+                .any(|(folder, _)| *folder == label(&r.name));
+            r.plugin.close(if pi { PI_CLOSE_TIME } else { CLOSE_TIME })
+        });
         futures::future::join_all(closing).await;
     }
 }

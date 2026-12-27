@@ -6590,3 +6590,83 @@ in the SDKs (an idle plugin cannot wake the agent), tool progress.
   them as `ui`, and `policy`, `allow`, `grants` and `config` on one are
   refused (they had no meaning there before either).
 
+### pi packages as a build step (step D)
+
+A `pi = …` entry no longer loads into a shared `pi` rutis runtime. Each
+one is **built into a plugin of its own**: a process that speaks the
+yoagent plugin protocol, started and stopped by `run/process.rs` like a
+`plugin = …` entry.
+
+- **What is built.** For each pi plugin yobuild resolves its extension
+  files (as before: a file, or a package from the `pi` set read by
+  `resolve-package.mjs`) and writes the plugin's start file: its name,
+  the pi adapter's file and the adapter's config for this plugin alone
+  (its extensions, the agent's folder, its grants by file, the model
+  when granted), in a private folder under yobuild's home that no
+  confined plugin can write. The process is `node --import <sdk>/node/register.mjs
+  <sdk>/pi/pi-host.mjs <start file>`.
+- **The pi host** (`builder/pi/pi-host.mjs`, built into the binary and
+  written beside the SDK) is the shim: the pi adapter was written as a
+  rutis plugin that asks for the `yoagent` service and registers one
+  handler; the host is that context and that service and nothing else
+  of rutis (`@arcships/rutis`'s `definePlugin` is resolved to a
+  one-line stand-in). The handler's methods become the plugin's hooks
+  and each run's tools. The adapter is not changed, and no package code
+  is ported: the extensions run in the adapter as they always did.
+- **Host services.** What the adapter looked up as rutis services
+  become host functions of the plugin, granted by its entry: pi's
+  dialogs (`ui.request`, `ui.withdraw`) always, the gate's
+  `approval.judge` and `approval.ask` with `exec = "gate"`, and
+  `session.wake` with `wake`. On yobuild's side they go through the
+  same host services as before, as the same callers (a pi extension
+  named by its file), so questions, refusals and notices read as they
+  did.
+- **Loading.** A plugin can call its host only while it answers a
+  request, and the adapter fires pi's `session_start` while it loads
+  and knows its hooks only afterwards. So a pi plugin loads in one of
+  two ways. Without the gate grant, the adapter loads before
+  `initialize` is answered, which then declares exactly its hooks; an
+  extension reaches no host service in `session_start` (no frontend is
+  attached yet, so a dialog there got its default before, too). With
+  `exec = "gate"`, where `pi.exec` in `session_start` must be judged,
+  `initialize` declares every hook and the adapter loads in a first
+  run of its own that yobuild sends as it starts the plugin; a failed
+  load is why the plugin did not start, either way.
+- **One process a plugin.** pi plugins no longer share a runtime, so
+  one cannot reach another's tools or state, and `allow` is scoped by
+  process, not by extension file. The price is a Node process each.
+  The manifest still asks for the same `model` and `env` grant on every
+  pi plugin; that rule is now stricter than needed and may be lifted.
+- **`check`** starts a pi plugin alone as `run` does (granted,
+  confined, the kept environment) and asks one run's tools of it; the
+  separate probe from yoagent-rutis is no longer used for pi. What the
+  adapter lists as unused when a package loads is the entry's
+  compatibility report (`ignored`).
+- **The lock** records the builder: a `pi` set's `base` is a checksum
+  over the pi host, the adapter and the adapter's own packages, written
+  when the set is resolved. It is compared only when recorded. When
+  only the builder differs, npm's packages stay as locked and the lock
+  is rewritten with this builder (`--locked` refuses instead); the
+  install folder does not depend on it.
+- **Not moved yet:** a pi package the agent loads itself
+  (`load_plugin`) still runs on the rutis bridge, and the adapter's
+  files still come from yoagent-rutis's embedded copy; both move when
+  the bridge is retired (step G).
+- **Outside a request.** pi's observer events (`agent_end`,
+  `turn_end`), a run's end and an extension's own timers are not
+  requests. A wake or a dialog from there goes through the last
+  request's way to the host, which takes such a call and ends it with
+  the plugin. Only before the first request is there no way.
+- **Messages at `before_tool`.** An extension with a `message_end`
+  handler judges the assistant message that makes a tool call before
+  the call runs. The protocol gives `before_tool` no messages, so the
+  pi host builds them: the last model request's, plus the calling
+  message taken from its `messageEnd` event. Events and requests are
+  not ordered, so the call waits up to five seconds for that event and
+  is denied without it.
+- **Asked of yoagent-plugins** (not blocking): `messages` on
+  `before_tool` (which would replace the wait above), `details: null`
+  from `after_tool` clearing a result's details (the host reads it as
+  "unchanged"), and a host-given name on a plugin's log lines (a plugin
+  names itself today, so one process plugin could log in a pi plugin's
+  name).

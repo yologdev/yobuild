@@ -352,12 +352,24 @@ pub(crate) async fn call(
     method: &str,
     args: Vec<Json>,
 ) -> Result<Json, String> {
-    let row = super::plugins::row_id(plugin);
+    call_from(host, &super::plugins::row_id(plugin), service, method, args).await
+}
+
+/// [`call`], as the row `row` (a pi plugin's calls arrive as the rows the
+/// pi adapter reached these services through, naming the extension's file
+/// last).
+pub(crate) async fn call_from(
+    host: &Arc<Host>,
+    row: &str,
+    service: &str,
+    method: &str,
+    args: Vec<Json>,
+) -> Result<Json, String> {
     let value = Value::List(args.into_iter().map(Value::Data).collect());
     let reply = match service {
-        WORKSPACE => Workspace(host.clone()).invoke_from(Some(&row), method, value),
-        SESSION => SessionService(host.clone()).invoke_from(Some(&row), method, value),
-        APPROVAL => Approval(host.clone()).invoke_from(Some(&row), method, value),
+        WORKSPACE => Workspace(host.clone()).invoke_from(Some(row), method, value),
+        SESSION => SessionService(host.clone()).invoke_from(Some(row), method, value),
+        APPROVAL => Approval(host.clone()).invoke_from(Some(row), method, value),
         other => return Err(format!("no host service `{other}`")),
     };
     let value = reply.map_err(|e| e.to_string())?;

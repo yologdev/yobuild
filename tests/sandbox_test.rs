@@ -280,7 +280,8 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
     );
     for entry in report["entries"].as_array().unwrap() {
         assert_eq!(entry["confined"], true, "{entry}");
-        let alone = !matches!(entry["ecosystem"].as_str(), Some("pi" | "dsh"));
+        // (A pi plugin is a process yobuild starts, confined alone too.)
+        let alone = entry["ecosystem"] != "dsh";
         assert_eq!(entry["checkedAlone"], alone, "{entry}");
     }
     // Loaded together; the rutis plugin alone too.

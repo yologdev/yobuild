@@ -352,6 +352,21 @@ struct UiService {
     session: Session,
 }
 
+/// The `ui` service's `method` with `args`, for a caller in this process
+/// (a plugin's host function): what the service answers, settled.
+pub async fn ui(session: &Session, method: &str, args: Vec<Json>) -> Result<Json, String> {
+    let service = UiService {
+        session: session.clone(),
+    };
+    let value = Value::List(args.into_iter().map(Value::Data).collect());
+    let reply = service.invoke(method, value).map_err(|e| e.to_string())?;
+    match session::settle(reply).await {
+        Ok(Value::Data(json)) => Ok(json),
+        Ok(_) => Ok(Json::Null),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 impl HostDispatch for UiService {
     fn invoke(&self, method: &str, value: Value) -> Reply {
         if method == "withdraw" {
