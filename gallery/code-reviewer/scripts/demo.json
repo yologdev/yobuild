@@ -14,7 +14,7 @@
   { "tools": [
       { "name": "read_file", "arguments": { "path": "src/math.ts" } },
       { "name": "read_file", "arguments": { "path": "src/index.ts" } },
-      { "name": "search", "arguments": { "pattern": "eval(" } },
+      { "name": "search", "arguments": { "pattern": "eval\\(" } },
       { "name": "search", "arguments": { "pattern": ": any" } }
   ] },
   { "tools": [

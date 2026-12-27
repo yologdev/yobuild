@@ -2788,9 +2788,8 @@ dependencies = [
 
 [[package]]
 name = "yoagent"
-version = "0.26.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "310c2365b4aed4154fcc6db331ee1eb42971694eb302961fd4be2e1bd1864699"
+version = "0.28.4"
+source = "git+https://github.com/yologdev/yoagent?rev=cd5c53a#cd5c53a3c18eb8c9032bccf7625b2693ec14fb37"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2819,9 +2818,9 @@ dependencies = [
 
 [[package]]
 name = "yoagent-rutis"
-version = "0.12.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab8708a36ba2cda6115a2adb606079c47b85ba0a5b937c89895b7ab779c43277"
+checksum = "b28006902bf6e2e873c779cbe87e868d57b30249a6402f40d3505176cc273f9a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

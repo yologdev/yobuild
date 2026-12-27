@@ -111,3 +111,11 @@ linted too), no change to the project, `Cost: $0.0041 (36251 tokens in,
 5207 out; 6 turns)`. It reported ESLint's three errors, the type error
 in `src/math.ts:5` (marked as found by reading) and the config leaving
 the `.ts` files unlinted. `Completed`.
+
+### One hand edit
+
+`scripts/demo.json`'s `search` pattern was `eval(` as built; it is `eval\(` now,
+changed by hand when yobuild moved to yoagent 0.28. `search` takes a
+regular expression: `rg` always refused an unclosed `(`, and since
+yoagent 0.28.2 the `grep` it falls back to (where no `rg` is installed)
+reads `(` as `rg` does. Nothing else of the agent was touched.

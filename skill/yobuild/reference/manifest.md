@@ -95,22 +95,32 @@ needs   = ["device.location"]         # capabilities only a local node has (dott
 **`[agent]`**
 - `name`: one plain name (no `/`, not `.` or `..`).
 - `model`: `provider/id`, the id as the provider's API names it. Ids with
-  a price in yoagent's table (so a budget works): `deepseek/deepseek-flash`
+  a price in yobuild's table (so a budget works): `deepseek/deepseek-flash`
   (the examples'), `deepseek/deepseek-v4-flash`, `deepseek/deepseek-v4-pro`,
-  and every id yoagent has a preset for — the model's real context window
+  and every id yoagent knows the limits of — the model's real context window
   and output limit, where another id of those providers often gets
   smaller ones (about 128K in, 4K out; DeepSeek's ids have their own):
-  `anthropic/claude-fable-5`, `anthropic/claude-fable-5-1`,
-  `anthropic/claude-opus-5-5`, `anthropic/claude-opus-5`,
-  `anthropic/claude-opus-4-8`, `anthropic/claude-sonnet-5-5`,
-  `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-5-5`,
-  `anthropic/claude-haiku-4-5`; `openai/gpt-5.5`, `openai/gpt-6-astra`,
-  `openai/gpt-6-sol`, `openai/gpt-6-luna`, `openai/gpt-6.1-sol`,
-  `openai/gpt-6.1-terra`; `google/gemini-4-argon`,
-  `google/gemini-3.8-flash`; `xai/grok-4.7`; `mistral/mistral-large-4`;
-  `zai/glm-5.3`, `zai/glm-5.3-flash`, `zai/glm-5.3-flashx`;
-  `qwen/qwen3.8-max`, `qwen/qwen3.8-flash`, `qwen/qwen3.8-omni-flash`.
-  Any other id (but DeepSeek's and Meta's) gets the provider's default
+  `anthropic/claude-sonnet-5-5`, `anthropic/claude-sonnet-5`,
+  `anthropic/claude-sonnet-4-6`, `anthropic/claude-opus-5-5`,
+  `anthropic/claude-opus-5`, `anthropic/claude-opus-4-8`,
+  `anthropic/claude-opus-4-7`, `anthropic/claude-opus-4-6`,
+  `anthropic/claude-opus-4-5`, `anthropic/claude-haiku-5-5`,
+  `anthropic/claude-haiku-4-5`, `anthropic/claude-fable-5-2`,
+  `anthropic/claude-fable-5-1`, `anthropic/claude-fable-5`;
+  `openai/gpt-6.1-terra`, `openai/gpt-6.1-sol`, `openai/gpt-6-sol`,
+  `openai/gpt-6-luna`, `openai/gpt-6-astra`, `openai/gpt-5.5`;
+  `google/gemini-4-neon`, `google/gemini-4-hydrogen`,
+  `google/gemini-4-carbon`, `google/gemini-4-argon`,
+  `google/gemini-3.8-flash`, `google/gemini-3.6-flash`,
+  `google/gemini-3.5-flash-lite`, `google/gemini-3.1-pro-preview`,
+  `google/gemini-3.1-flash-lite`, `google/gemini-3-flash-preview`,
+  `google/gemini-2.5-flash-lite`; `xai/grok-4.7`;
+  `mistral/mistral-large-4`; `zai/glm-5.3-flashx`, `zai/glm-5.3-flash`,
+  `zai/glm-5.3`; `qwen/qwen3.8-omni-flash`, `qwen/qwen3.8-max`,
+  `qwen/qwen3.8-flash`. Meta's ids are priced too
+  (`meta/muse-wonder-1.0`, `meta/muse-spark-1.3`, `meta/muse-spark-1.2`,
+  `meta/muse-spark-1.1`).
+  An id yoagent knows no limits for gets the provider's default
   limits, and `check` notes it: prefer a listed one. Use the provider
   whose key
   the person has; for DeepSeek, `deepseek/deepseek-flash` unless the
