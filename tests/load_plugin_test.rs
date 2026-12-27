@@ -933,7 +933,7 @@ async fn a_pi_package_runs_restricted_with_its_tools_only() {
         .await;
     let (_, details) = &first.questions[0];
     assert!(
-        details.contains("It runs in a runtime of its own with its tools only: its hooks are not called, and it gets no grants, config or host services."),
+        details.contains("It runs in a process of its own with its tools only: its hooks are not called, and it gets no grants, config or host services."),
         "{details}"
     );
     assert!(

@@ -6510,7 +6510,7 @@ existing test passing:
   decides between supporting DSH code that way and ending it (skills
   and MCP entries kept either way).
 - **G.** rutis removed: `rutis = "./file.ts"` refused with how to port
-  it, `run` without a rutis root.
+  it, `run` without a rutis root. Done (below, "The bridge retired").
 
 ### `plugin = "./file"` (`src/run/process.rs`)
 
@@ -6781,5 +6781,36 @@ support stays, on a host of yobuild's own, and nothing of DSH is ported.
   yobuild reads them (`inspect-package.mjs`) name neither, and their
   code keeps running, so there is nothing to convert.
 
-Left on the bridge until it is retired (step G): a manifest's own rutis
-plugins, and the packages the agent loads itself.
+### The bridge retired (step G)
+
+yobuild no longer depends on yoagent-rutis, rutis, rutis-bridge,
+rutis-host or rutis-loader. What that took:
+
+- **A rutis plugin of one's own is refused when the manifest is read**
+  (`rutis = "./file"`), with how to port it: the same code under
+  yobuild's plugin SDK, named `plugin = "./file"`. Nothing loads it
+  half-way. `rutis = "yobuild:todo-plan"` and `"yobuild:search-links"`
+  stay, as the key those two page plugins are named by.
+- **A package the agent loads itself** (`load_plugin`, §14) runs as one
+  plugin process: the same pi host and DSH host as a manifest's, started
+  with `tools: true` — its tools listed once as it starts, offered as
+  `<name>__<tool>` through yoagent-plugins' `PluginTools`, none of its
+  hooks called on the agent. A pi package's own `tool_call` policy still
+  judges its own tools' calls, inside its process; one that judges by
+  the conversation (`message_end`) has its calls refused, since a loaded
+  package is not given the conversation.
+- **The adapters are yobuild's own files now** (`adapters/`: the pi and
+  DSH adapters and their locks, as yoagent-rutis 0.14.0 shipped them,
+  checked in and built into the binary as before; unchanged, so no
+  lock's DSH base and no install hash moved). They still name
+  `@arcships/rutis` in their imports, which yobuild's hosts answer
+  with a small stand-in (`builder/pi/rutis-compat.mjs`, the DSH host's
+  own); nothing of rutis runs.
+- **`run` takes only its options** (`run(options)`): no rutis root to
+  make or shut down. The host services of §12 are plain Rust behind the
+  plugins' host functions (`run/host.rs`, `frontend/value.rs`).
+- **Gone with the bridge:** `examples/coding_agent.rs` and its
+  `--watch` reload (the agent it showed is `examples/coding.toml`); a
+  rutis plugin's event listener failing as a notice; a plugin waiting
+  for a service "no row provides", except among DSH rows, where the DSH
+  host says it.

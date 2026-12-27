@@ -71,8 +71,8 @@ An agent is any mix of parts that load. There are four kinds:
 - **DeepSeek Harness (DSH) plugins:** plugins for DeepSeek's agent app,
   published on npm. For example: web search, spreadsheets and documents,
   questions to you.
-- **rutis plugins:** small TypeScript or JavaScript plugins written for the plugin
-  runtime yobuild uses. yobuild's own page add-ons are rutis plugins.
+- **Plugins of your own:** a small JavaScript, TypeScript or Python file that
+  yobuild starts as a program beside the agent, for the one tool nobody publishes.
 
 Not every published plugin loads. Many need their own app around them,
 and yobuild refuses those instead of half running them. The skill's

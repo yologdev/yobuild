@@ -544,8 +544,6 @@ pub enum PluginKind {
     Pi(Source),
     /// A DeepSeek Harness plugin.
     Dsh(Source),
-    /// A rutis plugin (TypeScript, Python, Go), from a local file.
-    Rutis { path: PathBuf, runtime: Runtime },
     /// One of yobuild's own UI plugins (`rutis = "yobuild:todo-plan"`, the
     /// name it had as a rutis plugin): a browser module the page loads
     /// (`frontend::ui_plugins`). Nothing runs for it outside the page.
@@ -585,6 +583,12 @@ impl Program {
     }
 }
 
+/// Why a `rutis = "./file"` plugin is refused (yobuild 0.4: the rutis
+/// bridge is gone; `yobuild:` names, the page's own plugins, stay).
+pub(crate) const NO_RUTIS: &str = "a rutis plugin no longer loads (yobuild 0.4 runs each plugin as a process of its own): write it with yobuild's plugin SDK (`import { definePlugin } from \"yoagent-plugin\"`) and name it `plugin = \"./file\"`, without `runtime` (the guide's \"Plugins and servers\" says how)";
+
+/// The `runtime` key a built-in UI plugin may still carry (`node` only):
+/// read and otherwise unused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -1210,7 +1214,6 @@ impl Manifest {
             match &mut plugin.kind {
                 PluginKind::Pi(source) => *source = Source::Path(file(name)?),
                 PluginKind::Dsh(_)
-                | PluginKind::Rutis { .. }
                 | PluginKind::Process { .. }
                 | PluginKind::Hooks { .. }
                 | PluginKind::Ui(_) => {}
@@ -1352,10 +1355,7 @@ impl Manifest {
             match &plugin.kind {
                 PluginKind::Pi(source) => pinned("pi", source, span.clone()).map_err(located)?,
                 PluginKind::Dsh(source) => pinned("dsh", source, span.clone()).map_err(located)?,
-                PluginKind::Rutis { .. }
-                | PluginKind::Process { .. }
-                | PluginKind::Hooks { .. }
-                | PluginKind::Ui(_) => {}
+                PluginKind::Process { .. } | PluginKind::Hooks { .. } | PluginKind::Ui(_) => {}
             }
             // pi's adapter has one model for every extension: `model` on
             // every pi plugin or none (the one rule).
@@ -2023,7 +2023,7 @@ fn plugin(
     };
     let span = spec.span();
     if raw.runtime.is_some() && raw.rutis.is_none() {
-        return Err((span, "runtime is for a rutis plugin".into()));
+        return Err((span, "runtime goes only with `rutis = \"yobuild:…\"` (a plugin of your own is `plugin = \"./file\"`, started by its file's name)".into()));
     }
     let config = match raw.config {
         None => None,
@@ -2100,16 +2100,7 @@ fn plugin(
             }
             PluginKind::Ui(name.to_owned())
         } else {
-            if text.contains('@') && !text.contains('/') {
-                let m = format!("{text:?}: a rutis plugin is a local file (`./plugin.ts`)");
-                return Err((span, m));
-            }
-            let path = normal(&dir.join(text));
-            let Some(runtime) = raw.runtime else {
-                let m = "a rutis plugin needs a runtime: node, bun, python or go";
-                return Err((span, m.into()));
-            };
-            PluginKind::Rutis { path, runtime }
+            return Err((span, NO_RUTIS.into()));
         }
     } else {
         let source = match spec.get_ref().strip_prefix("yobuild:") {
@@ -2135,12 +2126,7 @@ fn plugin(
             let name = match (&builtin, &kind) {
                 (Some(name), _) => name.clone(),
                 (None, PluginKind::Pi(s) | PluginKind::Dsh(s)) => default_name(s),
-                (
-                    None,
-                    PluginKind::Rutis { path, .. }
-                    | PluginKind::Process { path }
-                    | PluginKind::Hooks { path },
-                ) => stem(path),
+                (None, PluginKind::Process { path } | PluginKind::Hooks { path }) => stem(path),
                 (None, PluginKind::Ui(name)) => name.clone(),
             };
             (name, span)

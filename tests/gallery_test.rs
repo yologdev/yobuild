@@ -1259,8 +1259,8 @@ fn release_notes() {
     if agent("release-notes").is_none() {
         return;
     }
-    // Its tool is the person's own rutis plugin, in its own package: made
-    // by `yobuild new --from`, which says to `npm ci` there, then that.
+    // Its tool is the person's own plugin, one file started as a process:
+    // the copy `yobuild new --from` makes runs as it is, nothing to install.
     let (copies, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let made = yobuild(
         &["new", "release-notes", "--from", "release-notes"],
@@ -1268,30 +1268,11 @@ fn release_notes() {
         home.path(),
     );
     let copy = copies.path().join("release-notes");
-    let plugins = copy.join("plugins");
     assert!(
-        made.stdout.contains(&format!(
-            "first, install its plugin's package (once):\n  (cd {} && npm ci --ignore-scripts)",
-            plugins.canonicalize().unwrap().display()
-        )),
+        !made.stdout.contains("npm ci") && copy.join("plugins/git-history.ts").is_file(),
         "{}{}",
         made.stdout,
         made.stderr
-    );
-    // As said, with the deciding settings on the command line: a person's
-    // `omit=optional` would drop esbuild's platform package.
-    let ci = Command::new("npm")
-        .args([
-            "ci", "--ignore-scripts", "--include=optional", "--prefer-offline",
-        ])
-        .args(["--no-audit", "--no-fund"])
-        .current_dir(&plugins)
-        .output()
-        .unwrap();
-    assert!(
-        ci.status.success(),
-        "npm ci: {}",
-        String::from_utf8_lossy(&ci.stderr)
     );
     // A tiny CLI's history: v0.1.0, v0.2.0, then a fix, a feature and docs.
     // `notag.json`'s has no version tag, only `beta`; `offhead.json`'s has

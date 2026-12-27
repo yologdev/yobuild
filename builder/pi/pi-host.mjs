@@ -47,7 +47,9 @@ registerHooks({
   },
 });
 
-const { name, adapter, config, load } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+// `tools: true` (a package the agent loaded itself): its tools only, listed
+// once as it starts and offered for the session; no hook, no host service.
+const { name, adapter, config, load, tools: toolsOnly } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 
 // The request being answered: its host calls are that request's (they end
 // with it). Code that runs outside any request — a timer an extension set
@@ -404,6 +406,55 @@ process.exit = (code) => {
 };
 
 const idle = new AbortController();
+if (toolsOnly) {
+  // One stand-in run for the session: the adapter runs the tools a run was
+  // offered, and its own `tool_call` handlers judge its own calls.
+  const run = { run_id: `loaded-${name}`, label: null, depth: 0, delegated_by: null, parent_run_id: null };
+  let listed;
+  try {
+    listed = tools((await handler.tools?.({ ...run, signal: idle.signal })) ?? [], run);
+  } catch (error) {
+    failure = error instanceof Error ? error : new Error(String(error));
+  }
+  const refusal = (why) => ({ content: [{ type: "text", text: why }], is_error: true });
+  definePlugin({
+    name,
+    tools: (listed ?? []).map((tool) => ({
+      ...tool,
+      // The package's own policies (`tool_call`) judge its own calls, as
+      // they would in a run: nobody else asks them here.
+      execute: (args, context) =>
+        during(context, async () => {
+          said();
+          const call = {
+            ...run,
+            tool: tool.name,
+            call_id: context.callId ?? "",
+            args: args ?? {},
+            user_request: null,
+            latest_user_text: null,
+            signal: context.signal,
+          };
+          if (handler.before_tool) {
+            if (options.messages)
+              return refusal(
+                "not run: this package judges calls by the conversation (message_end), which a loaded package is not given",
+              );
+            const verdict = await handler.before_tool(call);
+            if (verdict?.deny !== undefined) return refusal(`Tool call denied: ${verdict.deny}`);
+            if (verdict?.args !== undefined) call.args = verdict.args;
+          }
+          return toolResult(await handler.call_tool(call));
+        }),
+    })),
+    onInitialize() {
+      // What the adapter said as it loaded: now, not at the first call.
+      said();
+      if (failure) throw failure;
+    },
+  });
+  await new Promise(() => {});
+}
 definePlugin({
   name,
   hooks,

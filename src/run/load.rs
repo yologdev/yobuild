@@ -5,8 +5,8 @@
 //! them, and only then offers them — through [`Loaded`], a tool source
 //! yoagent asks again at the next turn (yoagent 0.25.14's `generation`); a
 //! server's leave that list once yoagent's exit watch (0.25.15) says it has
-//! gone. A pi or DSH package runs in a Node runtime of its own, marked
-//! restricted (yoagent-rutis 0.9: tools only; `package.rs`). Every loaded
+//! gone. A pi or DSH package runs in a plugin process of its own, its tools
+//! only (`package.rs`). Every loaded
 //! tool asks, call by call (the gate's
 //! [`Gate::with_asked`](crate::builtins::Gate::with_asked)). For the session
 //! only: nothing is written to `agent.toml` or its lock.
@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as Json};
@@ -23,7 +23,6 @@ use yoagent::tool_source::ToolSource;
 use yoagent::{AgentTool, Content, ToolContext, ToolError, ToolResult};
 
 use crate::builtins::{find_plugin, Candidate, FindPlugin};
-use crate::frontend::host::PluginHost;
 use crate::frontend::session::UI_TIMEOUT;
 use crate::frontend::{NoticeLevel, Session, UiRequest};
 use crate::manifest::{Extend, ExtendKind, Manifest};
@@ -424,20 +423,14 @@ impl Server {
 pub(crate) struct Stopped {
     pub name: String,
     pub kind: ExtendKind,
-    /// Its runtime, to remove.
-    pub runtime: String,
     pub why: String,
 }
 
-/// A pi or DSH package the owner kept, running in its runtime.
+/// A pi or DSH package the owner kept, running in its process.
 struct Running {
     name: String,
-    /// Its added runtime (`loaded-<n>`).
-    runtime: String,
-    /// Its adapter's handler: the one whose tools it offers.
-    handler: String,
-    /// Its tools as the plugin names them, as the owner saw them.
-    tools: Vec<String>,
+    /// Its process, and what it started from.
+    package: Arc<super::process::LoadedPackage>,
 }
 
 #[derive(Default)]
@@ -446,9 +439,6 @@ struct Lists {
     servers: Vec<Server>,
     /// The packages running (until found stopped).
     packages: Vec<Running>,
-    /// Packages being loaded: their adapter's handler, and the name their
-    /// tools take (read for the second question).
-    loading: Vec<(String, String)>,
     /// Every server and package kept this session, stopped ones too: never
     /// shrinks, and holds each before its tools are offered (one lock).
     kept: Vec<Kept>,
@@ -467,36 +457,21 @@ struct Shared {
     /// Moves on each load, each server or package found gone and the
     /// close; only forward.
     generation: AtomicU64,
-    /// The bridge's source of restricted handlers registered mid-run
-    /// (yoagent-rutis 0.9's `late_tools`): a package loaded during a run.
-    late: OnceLock<yoagent_rutis::LateTools>,
+    /// The kept packages' processes, as a tool source: each one's tools as
+    /// `<name>__<tool>`, from the next turn (yoagent-plugins).
+    packages: yoagent_plugins::PluginTools,
 }
+
+/// How long a kept package's process is given to leave at the end.
+const PACKAGE_CLOSE: Duration = Duration::from_secs(8);
 
 /// What the agent loaded this session, as a tool source: the servers'
-/// tools and, through the bridge's late source, the tools of packages kept
-/// during the run; a generation bumped on each load and each found gone, so
-/// yoagent offers the change from the next turn. A package's tools in later
-/// runs come from the bridge's extension, named by
-/// [`restricted_name`](Loaded::restricted_name). Clones share it (the
-/// naming closure the bridge keeps holds it weakly: [`naming`](Loaded::naming)).
-/// Dropped, the servers are stopped (each `kill_on_drop`); `run` closes it
-/// at the session's end in any case.
+/// tools and the kept packages'; a generation bumped on each load and each
+/// found gone, so yoagent offers the change from the next turn. Clones
+/// share it. Dropped, the servers are stopped (each `kill_on_drop`); `run`
+/// closes it at the session's end in any case.
 #[derive(Clone, Default)]
 pub(crate) struct Loaded(Arc<Shared>);
-
-/// Takes a load's handler out of [`Lists::loading`] however the load ends.
-struct Loading {
-    loaded: Loaded,
-    handler: String,
-}
-
-impl Drop for Loading {
-    fn drop(&mut self) {
-        locked(&self.loaded.0.lists)
-            .loading
-            .retain(|(h, _)| *h != self.handler);
-    }
-}
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -536,112 +511,49 @@ impl Loaded {
         })
     }
 
-    /// [`restricted_name`](Self::restricted_name) for the bridge's extension
-    /// (`with_restricted_tools`), holding `Loaded` weakly: the late source
-    /// `Loaded` holds keeps the closure, which would otherwise keep `Loaded`.
-    pub fn naming(&self) -> impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static {
-        let weak = Arc::downgrade(&self.0);
-        move |handler, tool| Loaded(weak.upgrade()?).restricted_name(handler, tool)
-    }
-
     /// Every server and package kept this session, stopped ones too.
     pub fn kept(&self) -> Vec<Kept> {
         locked(&self.0.lists).kept.clone()
     }
 
-    /// The bridge's late source, once: set where the agent is built.
-    pub fn set_late(&self, late: yoagent_rutis::LateTools) {
-        if self.0.late.set(late).is_err() {
-            tracing::warn!("the late tools were set twice; the first kept");
-        }
-    }
-
-    /// The name a restricted handler's tool is offered under (the bridge
-    /// extension's `with_restricted_tools`): a package being loaded,
-    /// `<name>__<tool>` for each, so its tools can be read for the second
-    /// question; a package kept and running, only the tools the owner saw;
-    /// anything else — another restricted handler, a package blocked or
-    /// stopped — `None`, left out.
-    pub fn restricted_name(&self, handler: &str, tool: &str) -> Option<String> {
-        let lists = locked(&self.0.lists);
-        let loading = lists
-            .loading
-            .iter()
-            .find(|(h, _)| h == handler)
-            .map(|(_, name)| name);
-        let running = lists
-            .packages
-            .iter()
-            .find(|p| p.handler == handler && p.tools.iter().any(|t| t == tool))
-            .map(|p| &p.name);
-        loading.or(running).map(|name| format!("{name}__{tool}"))
-    }
-
-    /// A load of the package `name`, whose adapter registers `handler`, in
-    /// progress until the guard drops.
-    fn loading(&self, handler: &str, name: &str) -> Loading {
-        locked(&self.0.lists)
-            .loading
-            .push((handler.to_owned(), name.to_owned()));
-        Loading {
-            loaded: self.clone(),
-            handler: handler.to_owned(),
-        }
-    }
-
-    /// The tools of the package being loaded as `name`, as the late source
-    /// offers them this run (it asks the handler's `tools` once a run): for
-    /// the second question. None read is said as such: the source logs a
-    /// `tools` that failed, and tells nothing else.
-    async fn read_tools(&self, name: &str) -> Result<Vec<Arc<dyn AgentTool>>, String> {
-        let Some(late) = self.0.late.get() else {
-            return Err("its tools cannot be read: the bridge's late tools are not set".into());
-        };
-        let prefix = format!("{name}__");
-        let tools: Vec<_> = late
-            .tools()
-            .await
-            .into_iter()
-            .filter(|t| t.name().starts_with(&prefix))
-            .collect();
-        match tools.is_empty() {
-            true => Err("it offered no tools as a loaded package gets them (in a runtime of its own, no grants, no config), or its adapter's `tools` failed (the log says)".into()),
-            false => Ok(tools),
-        }
-    }
-
-    fn add_package(&self, kept: Kept, running: Running) {
+    /// A kept package: in `kept` — asked — before its tools are offered,
+    /// as `<name>__<tool>`.
+    fn add_package(&self, kept: Kept, running: Running) -> Result<(), String> {
         let mut lists = locked(&self.0.lists);
         lists.kept.push(kept);
+        let plugin = running.package.plugin.clone();
+        if let Err(e) = self.0.packages.set(running.name.clone(), plugin) {
+            lists.kept.pop();
+            return Err(e.to_string());
+        }
         lists.packages.push(running);
         self.0.generation.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 
-    /// The packages whose runtime or a row has stopped: taken out and
-    /// marked stopped — the run that loaded one drops its tools at the next
-    /// turn, later runs leave them out, and a run started before it stopped
-    /// has them [`refused`](Self::refused) without asking. `run`'s tick
-    /// asks, with the host, and removes each one's runtime.
-    pub fn packages_stopped(&self, host: &PluginHost) -> Vec<Stopped> {
+    /// The packages whose process has ended: taken out and marked stopped
+    /// — the run that loaded one drops its tools at the next turn, later
+    /// runs leave them out, and a call made meanwhile is
+    /// [`refused`](Self::refused) without asking. `run`'s tick asks.
+    pub fn packages_stopped(&self) -> Vec<Stopped> {
         let mut lists = locked(&self.0.lists);
         let mut out = Vec::new();
         lists.packages.retain(|p| {
-            let why = host.added_stopped(&p.runtime);
-            if why.is_empty() {
+            let Some(why) = p.package.plugin.exited() else {
                 return true;
-            }
-            out.push((p.name.clone(), p.runtime.clone(), why.join("; ")));
+            };
+            self.0.packages.remove(&p.name);
+            out.push((p.name.clone(), why));
             false
         });
         let mut said = Vec::new();
-        for (name, runtime, why) in out {
+        for (name, why) in out {
             let k = lists.kept.iter_mut().find(|k| k.name == name);
             let k = k.expect("a running package is kept");
             k.stopped = Some(why.clone());
             said.push(Stopped {
                 name,
                 kind: k.kind,
-                runtime,
                 why,
             });
         }
@@ -780,13 +692,25 @@ impl Loaded {
     /// Stops every server (yoagent's stdio `close` kills it; a remote's
     /// sends DELETE), each within [`CLOSE_TIME`].
     pub async fn close(&self) {
-        let (servers, signed_out) = {
+        let (servers, signed_out, packages) = {
             let mut lists = locked(&self.0.lists);
             (
                 std::mem::take(&mut lists.servers),
                 std::mem::take(&mut lists.signed_out),
+                std::mem::take(&mut lists.packages),
             )
         };
+        // The packages: each told to leave, then killed — together, so
+        // the end waits `PACKAGE_CLOSE` once, not once a package.
+        for package in &packages {
+            self.0.packages.remove(&package.name);
+        }
+        futures::future::join_all(
+            packages
+                .iter()
+                .map(|package| package.package.plugin.close(PACKAGE_CLOSE)),
+        )
+        .await;
         self.0.generation.fetch_add(1, Ordering::SeqCst);
         // Those already stopped (found so at the end): revoked only.
         for (name, source) in signed_out {
@@ -813,10 +737,7 @@ impl ToolSource for Loaded {
     /// server's `list_changed` is not heeded: its tools are those the
     /// owner saw at the second question.
     ///
-    /// Then the packages' tools the late source offers this run: only a
-    /// kept, running package's (the source still holds one blocked at the
-    /// second question, or stopped since). Asked without the lists' lock:
-    /// the source names tools through [`restricted_name`](Self::restricted_name).
+    /// Then the kept packages' tools (one whose process ended is left out).
     async fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
         let mut tools: Vec<Arc<dyn AgentTool>> = {
             let lists = locked(&self.0.lists);
@@ -828,27 +749,19 @@ impl ToolSource for Loaded {
                 .flat_map(|s| s.tools.iter().cloned())
                 .collect()
         };
-        if let Some(late) = self.0.late.get() {
-            let late = late.tools().await;
-            let lists = locked(&self.0.lists);
-            let offered = |name: &str| {
-                lists.packages.iter().any(|p| {
-                    name.strip_prefix(&p.name)
-                        .and_then(|t| t.strip_prefix("__"))
-                        .is_some_and(|t| p.tools.iter().any(|own| own == t))
-                })
-            };
-            tools.extend(late.into_iter().filter(|t| offered(t.name())));
-        }
+        tools.extend(self.0.packages.tools().await);
         tools
     }
 
     /// Looks first, so a server gone since moves it before yoagent reads it;
-    /// the late source's moves too (both only forward).
+    /// the packages' moves too (both only forward).
     fn generation(&self) -> u64 {
         self.look(&locked(&self.0.lists));
-        let late = self.0.late.get().map_or(0, |l| l.generation());
-        self.0.generation.load(Ordering::SeqCst).wrapping_add(late)
+        let packages = self.0.packages.generation();
+        self.0
+            .generation
+            .load(Ordering::SeqCst)
+            .wrapping_add(packages)
     }
 }
 
@@ -941,12 +854,9 @@ struct State {
     attempts: u32,
     /// Packages the owner blocked: not proposed again this session.
     blocked: BTreeSet<String>,
-    /// Runtimes added for packages: each load's is `loaded-<n>`, a name
-    /// never used again (the loader keeps a name's resolution).
-    runtimes: u32,
-    /// Names a package load started a runtime under: not given again this
-    /// session, kept or not — the bridge's late source keeps a run's tools
-    /// by name, and would offer the earlier load's under it.
+    /// Names a package load started a process under: not given again this
+    /// session, kept or not, so a name means one package all session (the
+    /// questions and notices name it).
     tried: BTreeSet<String>,
 }
 

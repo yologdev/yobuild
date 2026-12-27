@@ -7,8 +7,6 @@
 
 use std::path::Path;
 
-use rutis::host::CtxHost;
-use rutis::Ctx;
 use yoagent::{AgentMessage, Content, Message};
 use yobuild::frontend::{NoticeLevel, RunOutcome};
 use yobuild::manifest::Manifest;
@@ -94,10 +92,7 @@ async fn try_once(dir: &Path) -> Result<Ended, String> {
     options.scripted = Some(dir.join("script.json"));
     options.task = Some("go".into());
     options.once = true;
-    let root = Ctx::root().unwrap();
-    let ended = run(&root, options).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), root.shutdown()).await;
-    ended.map_err(|e| e.to_string())
+    run(options).await.map_err(|e| e.to_string())
 }
 
 /// The text of each tool result, and whether it was an error.

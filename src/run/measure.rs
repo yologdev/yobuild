@@ -1,75 +1,45 @@
 //! What each run cost the plugins (design §9: measure before promoting a
-//! plugin to a Rust built-in): each handler's hook time, measured at the
-//! bridge (for a language plugin, the round trip to its runtime), and each
-//! plugin runtime's memory, read from the OS (rutis gives no pid: the
-//! runtimes are this process's children, each named by its folder's
-//! `package.json` as its last argument). After each run: an Info notice
-//! when asked for (`--measure`, and with `--once`), else the log (info).
+//! plugin to a Rust built-in): each plugin process's hook time, measured
+//! here (the round trip to its process), and the memory of the processes
+//! found by their start folder (this process's children, each named by its
+//! folder's `package.json` as its last argument). After each run: an Info
+//! notice when asked for (`--measure`, and with `--once`), else the log
+//! (info).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use yoagent::extension::{Extension, ExtensionError, RunContext, RunHooks, RunOutcome};
-use yoagent_rutis::registry::{HookTiming, Registry};
 
 use crate::frontend::{NoticeLevel, Session};
 
-/// Says each run's plugin time and the runtimes' memory.
+/// Says each run's plugin time and the processes' memory.
 #[derive(Clone)]
 pub(crate) struct Measure {
     /// Where to say it: a notice to every frontend, or the log only.
     session: Option<Session>,
-    registry: Arc<Registry>,
-    /// Each runtime's name and folder.
+    /// Each process's name and start folder, where it has one.
     runtimes: Arc<Vec<(String, PathBuf)>>,
-    /// Handler names to say otherwise: the adapters' per-process names as
-    /// their usual ones (`pi-extensions-<uuid>` → `pi-extensions`).
-    names: Arc<Vec<(String, String)>>,
-    /// The `plugin = …` processes, each with its label.
+    /// The plugin processes, each with its label.
     plugins: Arc<Vec<(String, yoagent_plugins::Plugin)>>,
 }
 
 impl Measure {
-    /// Also the time of these plugin processes (loading's taken away).
-    pub(crate) fn with_plugins(mut self, plugins: Vec<(String, yoagent_plugins::Plugin)>) -> Self {
+    /// `session`: say it there (a notice); `None`: in the log. Loading's
+    /// time is taken away: what came before the first run is not a run's.
+    pub(crate) fn new(
+        session: Option<Session>,
+        runtimes: Vec<(String, PathBuf)>,
+        plugins: Vec<(String, yoagent_plugins::Plugin)>,
+    ) -> Self {
         for (_, plugin) in &plugins {
             plugin.take_timings();
         }
-        self.plugins = Arc::new(plugins);
-        self
-    }
-
-    /// `session`: say it there (a notice); `None`: in the log.
-    pub(crate) fn new(
-        session: Option<Session>,
-        registry: Arc<Registry>,
-        runtimes: Vec<(String, PathBuf)>,
-        names: Vec<(String, String)>,
-    ) -> Self {
-        // What came before the first run (loading) is not a run's.
-        registry.take_timings();
         Self {
             session,
-            registry,
             runtimes: Arc::new(runtimes),
-            names: Arc::new(names),
-            plugins: Arc::default(),
-        }
-    }
-}
-
-impl Measure {
-    /// How a handler is said: the adapters by their usual names; a manifest
-    /// plugin's by its row (`plugin:<name>`, the owner the host saw), not
-    /// the name it chose; any other as it is.
-    fn said(&self, handler: &str, owners: &[(String, String)]) -> String {
-        if let Some((_, said)) = self.names.iter().find(|(name, _)| name == handler) {
-            return said.clone();
-        }
-        match owners.iter().find(|(name, _)| name == handler) {
-            Some((_, owner)) if owner.starts_with("plugin:") => owner.clone(),
-            _ => handler.to_owned(),
+            plugins: Arc::new(plugins),
         }
     }
 }
@@ -88,40 +58,24 @@ impl Extension for Measure {
 #[async_trait::async_trait]
 impl RunHooks for Measure {
     async fn finish(&mut self, _outcome: &RunOutcome) {
-        // Every plugin's `finish` is counted (the bridge's runs before this,
-        // the last extension); the plugins' handling of this run's end event
-        // (`on_event`, sent after the extensions' `finish`) counts in the
-        // next run's.
-        let owners: Vec<(String, String)> = self
-            .registry
-            .handlers()
-            .iter()
-            .map(|h| (h.name().to_owned(), h.owner().to_owned()))
-            .collect();
-        let processes = self.plugins.iter().flat_map(|(label, plugin)| {
-            plugin.take_timings().into_iter().map(move |t| Spent {
-                handler: label.clone(),
-                what: match &t.tool {
-                    Some(tool) => format!("tool {tool}"),
-                    None => t.request.to_owned(),
-                },
-                calls: t.calls,
-                failed: t.failed,
-                cancelled: t.cancelled,
-                total: t.total,
-                max: t.max,
-            })
-        });
+        // Every plugin's `finish` is counted: this is the last extension.
         let spent: Vec<Spent> = self
-            .registry
-            .take_timings()
+            .plugins
             .iter()
-            .map(Spent::from)
-            .map(|mut s| {
-                s.handler = self.said(&s.handler, &owners);
-                s
+            .flat_map(|(label, plugin)| {
+                plugin.take_timings().into_iter().map(move |t| Spent {
+                    handler: label.clone(),
+                    what: match &t.tool {
+                        Some(tool) => format!("tool {tool}"),
+                        None => t.request.to_owned(),
+                    },
+                    calls: t.calls,
+                    failed: t.failed,
+                    cancelled: t.cancelled,
+                    total: t.total,
+                    max: t.max,
+                })
             })
-            .chain(processes)
             .collect();
         let memory = memory(&self.runtimes).await;
         let Some(text) = report(&spent, &memory) else {
@@ -145,23 +99,6 @@ struct Spent {
     cancelled: u64,
     total: Duration,
     max: Duration,
-}
-
-impl From<&HookTiming> for Spent {
-    fn from(t: &HookTiming) -> Self {
-        Spent {
-            handler: t.handler.clone(),
-            what: match &t.tool {
-                Some(tool) => format!("tool {tool}"),
-                None => t.hook.to_owned(),
-            },
-            calls: t.calls,
-            failed: t.failed,
-            cancelled: t.cancelled,
-            total: t.total,
-            max: t.max,
-        }
-    }
 }
 
 fn ms(d: Duration) -> String {
@@ -359,24 +296,6 @@ mod tests {
         assert!(memory(&[("pi".into(), PathBuf::from("/nowhere"))])
             .await
             .is_empty());
-    }
-
-    #[test]
-    fn handlers_are_said_by_the_adapters_names_or_their_plugins_row() {
-        let measure = Measure::new(
-            None,
-            Arc::new(Registry::default()),
-            Vec::new(),
-            vec![("pi-extensions-x1".into(), "pi-extensions".into())],
-        );
-        let owners = [
-            ("pi-extensions-x1".to_owned(), "pi".to_owned()),
-            ("words".to_owned(), "plugin:words".to_owned()),
-            ("loose".to_owned(), "language plugin (session 1)".to_owned()),
-        ];
-        assert_eq!(measure.said("pi-extensions-x1", &owners), "pi-extensions");
-        assert_eq!(measure.said("words", &owners), "plugin:words");
-        assert_eq!(measure.said("loose", &owners), "loose");
     }
 
     #[test]

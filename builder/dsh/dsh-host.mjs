@@ -50,7 +50,17 @@ registerHooks({
   },
 });
 
-const { name, dir, rows, wait, loading, needs = [] } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+// `tools: true` (a package the agent loaded itself): its tools only, listed
+// once as it starts; no dialogs and no host service is there for its rows.
+const {
+  name,
+  dir,
+  rows,
+  wait,
+  loading,
+  needs = [],
+  tools: toolsOnly,
+} = JSON.parse(readFileSync(process.argv[2], "utf8"));
 
 // One plugin's stray rejection must not end every DSH plugin: said, and
 // the process goes on (an exception still ends it, as it must).
@@ -237,9 +247,11 @@ try {
   const { Context } = await load("@deepseek-ai/cordis");
   ctx = new Context();
   ctx.provide("yoagent", yoagent);
-  ctx.provide("ui", ui);
-  ctx.provide("host_session", hostSession);
-  ctx.provide("host_workspace", hostWorkspace);
+  if (!toolsOnly) {
+    ctx.provide("ui", ui);
+    ctx.provide("host_session", hostSession);
+    ctx.provide("host_workspace", hostWorkspace);
+  }
   // What Cordis catches and only logs (a listener or an effect that threw,
   // a row that failed later): to the host's log.
   ctx.logger?.exporter?.({
@@ -367,7 +379,7 @@ const tools = (handler, specs, run) =>
     parameters: tool.parameters ?? { type: "object", properties: {} },
     execute: (args, context) =>
       during(context, async () => {
-        await attached();
+        if (!toolsOnly) await attached();
         return toolResult(
           await handler.call_tool({
             ...run,
@@ -426,6 +438,36 @@ process.exit = (code) => {
 };
 
 const idle = new AbortController();
+if (toolsOnly) {
+  // One stand-in run for the session. A row's `apply` may still be
+  // registering its tools as the adapter's handler appears: a moment.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const run = { run_id: `loaded-${name}`, label: null, depth: 0, delegated_by: null, parent_run_id: null };
+  const listed = [];
+  let unlisted;
+  try {
+    for (const { handler } of [...handlers])
+      listed.push(...tools(handler, (await handler.tools?.({ ...run, signal: idle.signal })) ?? [], run));
+  } catch (error) {
+    unlisted = error instanceof Error ? error : new Error(String(error));
+  }
+  definePlugin({
+    name,
+    tools: listed.map((tool) => ({
+      ...tool,
+      execute: (args, context) => {
+        said();
+        return tool.execute(args, context);
+      },
+    })),
+    onInitialize() {
+      // What the rows said as they loaded: now, not at the first call.
+      said();
+      if (unlisted) throw unlisted;
+    },
+  });
+  await new Promise(() => {});
+}
 definePlugin({
   name,
   hooks,

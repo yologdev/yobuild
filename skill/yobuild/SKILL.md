@@ -45,9 +45,8 @@ my-agent/
   prompts/agent.md    the prompt
   scripts/demo.json   the scripted replies
   scripts/demo.task   the task each reply file was written for
-  plugins/            only with a tool of your own: its npm package (parts.md, rutis)
-  .gitignore          with a tool of your own: `plugins/node_modules/`
-  README.md           what it does and needs, any step the person takes first (`npm ci`) among it
+  plugins/            only with a tool of your own: its file (parts.md, "A plugin of its own")
+  README.md           what it does and needs, any step the person takes first among it
 ```
 
 ## The method
@@ -188,9 +187,7 @@ my-agent/
   what they write in the agent's folder runs unconfined when a build uses
   it: tell the person.
 - Never install plugin packages by hand, and never edit a lock: yobuild
-  installs pinned plugins into its cache from the lock it writes. (A
-  rutis plugin of your own is the exception: its package is installed in
-  its folder, `parts.md`.)
+  installs pinned plugins into its cache from the lock it writes.
 - Never skip `check`, and never run live before a scripted run passed.
 - Ask the person before a live run.
 

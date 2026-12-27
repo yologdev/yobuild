@@ -4,9 +4,6 @@
 # reads: `tools = "read-only"`, and its one tool of its own (plugins/) runs
 # only git commands that read.
 #
-# Once, before anything else (the plugin's package; see README.md):
-#   (cd plugins && npm ci --ignore-scripts)
-#
 # From the project's folder (the agent works in the folder `yobuild run` starts in):
 #   yobuild check path/to/release-notes/agent.toml
 #   yobuild run path/to/release-notes/agent.toml --scripted path/to/release-notes/scripts/demo.json --once "$(cat path/to/release-notes/scripts/demo.task)"
@@ -23,9 +20,8 @@ session_budget_usd = 1.0    # dollars in all, until yobuild stops
 max_turns          = 20     # model turns per run
 
 [[plugin]]
-rutis   = "plugins/git-history.ts"
-runtime = "node"
-grants  = { workspace = true }   # host_workspace.cwd(): the repository it reads
+plugin  = "./plugins/git-history.ts"
+grants  = { workspace = true }   # workspace.cwd: the repository it reads
 allow   = ["release_commits"]    # it only reads git: runs without asking
 
 [builtins]

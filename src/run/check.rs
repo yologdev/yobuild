@@ -9,34 +9,21 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-use rutis::host::CtxHost;
-use rutis::Ctx;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 use yoagent::extension::{RunContext, RunEnd, RunOutcome, TurnDecision};
 use yoagent::{Extension, Message, TurnContext};
-use yoagent_rutis::{RutisBridge, ToolOwner};
 
 use super::{
-    install, mcp, offerers, plugins, prepare, process, start, tools_for, Adapters, Layout,
-    Prepared, Prompt, Started,
+    install, mcp, plugins, prepare, process, start, tools_for, Layout, Prepared, Prompt, Started,
 };
 use crate::builtins::{AskOwner, FindPlugin, Sources, JUDGED_TOOLS, READ_ONLY_TOOLS};
-use crate::frontend::host::PluginHost;
-use crate::frontend::{services, Session};
+use crate::frontend::Session;
 use crate::install::Set;
 use crate::manifest::{Gate as GateMode, Manifest, PluginKind, Source, Transport};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
-
-/// How long a rutis plugin's handlers may take to appear once its row runs
-/// (a TypeScript row is active before its async `apply` ends), alone and
-/// together; the list counts as settled once it is unchanged for
-/// [`STILL`].
-const SETTLE: Duration = Duration::from_secs(3);
-const STILL: Duration = Duration::from_millis(500);
 
 /// The report's shape, for whoever reads `--json`.
 const REPORT_VERSION: u32 = 7;
@@ -146,7 +133,6 @@ pub enum EntryKind {
 pub enum Ecosystem {
     Pi,
     Dsh,
-    Rutis,
     /// A yoagent plugin: a process of its own (`plugin = "./file"`).
     Plugin,
     /// Other agents' hook scripts, run by yobuild's hooks adapter
@@ -165,7 +151,6 @@ impl Ecosystem {
         match self {
             Ecosystem::Pi => "pi",
             Ecosystem::Dsh => "dsh",
-            Ecosystem::Rutis => "rutis",
             Ecosystem::Plugin => "plugin",
             Ecosystem::Hooks => "hooks",
             Ecosystem::Ui => "ui",
@@ -512,7 +497,7 @@ fn extend_note(extend: &crate::manifest::Extend) -> String {
         .iter()
         .any(|k| matches!(k, ExtendKind::Pi | ExtendKind::Dsh));
     if packages {
-        note.push_str("; a pi or DSH package loaded runs in a runtime of its own with its tools only: no hooks, grants, config or host services");
+        note.push_str("; a pi or DSH package loaded runs in a process of its own with its tools only: no hooks, grants, config or host services");
     }
     if extend.kinds.contains(&ExtendKind::Remote) {
         note.push_str("; a remote MCP server is connected over https, nothing of it running here: each call sends its arguments to its host, and the owner names the environment variable of any credential it takes");
@@ -946,7 +931,6 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
         let (ecosystem, source) = match &plugin.kind {
             PluginKind::Pi(source) => (Ecosystem::Pi, source_text(source)),
             PluginKind::Dsh(source) => (Ecosystem::Dsh, source_text(source)),
-            PluginKind::Rutis { path, .. } => (Ecosystem::Rutis, path.display().to_string()),
             PluginKind::Process { path } => (Ecosystem::Plugin, path.display().to_string()),
             PluginKind::Hooks { path } => (Ecosystem::Hooks, path.display().to_string()),
             PluginKind::Ui(name) => (Ecosystem::Ui, format!("yobuild:{name}")),
@@ -1038,35 +1022,6 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                         entry.checked_alone = false;
                         entry.notes.push(format!(
                             "not checked alone: it waits for a service another DSH plugin may provide ({e}); checked with the agent together"
-                        ));
-                        Vec::new()
-                    }
-                    Err(e) => {
-                        entry.problems.push(Problem::new(e.to_string()));
-                        Vec::new()
-                    }
-                }
-            }
-            PluginKind::Rutis { .. } => {
-                match rutis_alone(&manifest, &plan, &session, &plugin.name, &cwd).await {
-                    Ok(alone) => {
-                        entry.handlers = Some(alone.handlers);
-                        entry.notes.extend(alone.notes);
-                        entry
-                            .problems
-                            .extend(alone.problems.into_iter().map(Problem::new));
-                        alone.tools
-                    }
-                    // Waiting for a service another plugin may provide:
-                    // `run` would load it with the others.
-                    Err(e)
-                        if e.downcast_ref::<yoagent_rutis::rows::RowsNotRunning>()
-                            .and_then(crate::run::unprovided)
-                            .is_some() =>
-                    {
-                        entry.checked_alone = false;
-                        entry.notes.push(format!(
-                            "not checked alone: it waits for a service another plugin may provide ({e}); checked with the agent together"
                         ));
                         Vec::new()
                     }
@@ -1212,22 +1167,12 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
         ..agent_of(&manifest)
     };
     if entries.iter().all(|e| e.problems.is_empty()) {
-        let expected: Vec<String> = entries
-            .iter()
-            // A rutis plugin's handlers (a plugin process registers none
-            // with the bridge: its hooks are its own extension's).
-            .filter(|e| e.ecosystem == Ecosystem::Rutis)
-            .filter(|e| e.handlers.as_ref().is_some_and(|h| !h.is_empty()))
-            .map(|e| plugins::row_id(&e.name))
-            .collect();
         let context = Together_ {
             manifest: &manifest,
             plan: &plan,
-            layout: &layout,
             session: &session,
             cwd: &cwd,
             server_tools: &server_tools,
-            expected: &expected,
             schemas: &std::sync::Mutex::new(Schemas::new()),
             sources: sources.as_ref(),
             home: home.as_deref(),
@@ -1305,11 +1250,6 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
         let (ecosystem, source, path) = match &plugin.kind {
             PluginKind::Pi(source) => (Ecosystem::Pi, source_text(source), path_of(source)),
             PluginKind::Dsh(source) => (Ecosystem::Dsh, source_text(source), path_of(source)),
-            PluginKind::Rutis { path, .. } => (
-                Ecosystem::Rutis,
-                path.display().to_string(),
-                plugin.builtin.is_none().then(|| path.clone()),
-            ),
             PluginKind::Process { path } => (
                 Ecosystem::Plugin,
                 path.display().to_string(),
@@ -1330,11 +1270,6 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
         if let Some(path) = path.map(|p| manifest.dir.join(p)) {
             match there(&path) {
                 Err(why) => problems.push(Problem::new(format!("plugin {}: {why}", plugin.name))),
-                Ok(()) if ecosystem == Ecosystem::Rutis => {
-                    if let Err(e) = plugins::rutis_ready(&path) {
-                        problems.push(Problem::new(format!("plugin {}: {e}", plugin.name)));
-                    }
-                }
                 Ok(()) if ecosystem == Ecosystem::Plugin => {
                     if let Some(why) = process::not_startable(&path) {
                         problems.push(Problem::new(format!("plugin {}: {why}", plugin.name)));
@@ -1418,10 +1353,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
     };
     let pins = manifest.plugins.iter().any(|p| match &p.kind {
         PluginKind::Pi(s) | PluginKind::Dsh(s) => matches!(s, Source::Package(_)),
-        PluginKind::Rutis { .. }
-        | PluginKind::Process { .. }
-        | PluginKind::Hooks { .. }
-        | PluginKind::Ui(_) => false,
+        PluginKind::Process { .. } | PluginKind::Hooks { .. } | PluginKind::Ui(_) => false,
     }) || manifest.mcp.iter().any(|m| {
         matches!(
             &m.transport,
@@ -1478,7 +1410,7 @@ fn entry_code(entry: super::Starts<'_>, installed: &install::Installed) -> Resul
         super::Starts::Plugin(plugin, _) => match &plugin.kind {
             PluginKind::Pi(source) => package(Set::Pi, source),
             PluginKind::Dsh(source) => package(Set::Dsh, source),
-            PluginKind::Rutis { path, .. } | PluginKind::Process { path } => Ok(path.clone()),
+            PluginKind::Process { path } => Ok(path.clone()),
             PluginKind::Ui(_) => Err("a UI plugin starts nothing here".into()),
             PluginKind::Hooks { .. } => {
                 Err("its code is the commands its hooks file names: read them there".into())
@@ -1496,63 +1428,6 @@ fn source_text(source: &Source) -> String {
         Source::Package(p) => p.spec(),
         Source::Path(path) => path.display().to_string(),
         Source::Builtin(name) => format!("yobuild:{name}"),
-    }
-}
-
-/// The tools one run is offered, each with who offered it (read before
-/// the run finishes: the registry forgets a run's offers then): the
-/// bridge's hooks called directly (`start_run`, `tools`, one
-/// `before_model`, `finish`), as the probe does — no model asked. A run
-/// stopped or failed at its first request is an error: every run would be.
-/// A tool one run is offered, and who offered it.
-struct Offer {
-    name: String,
-    owner: Option<ToolOwner>,
-    description: String,
-    parameters: serde_json::Value,
-}
-
-async fn offered(bridge: &RutisBridge) -> Result<Vec<Offer>, BoxError> {
-    let cancel = CancellationToken::new();
-    let prompt = [Message::user("check")];
-    let run = RunContext::new(RUN, &prompt, &cancel);
-    let mut hooks = bridge
-        .extension()
-        .start_run(&run)
-        .await
-        .map_err(|e| format!("starting a run: {e}"))?;
-    let tools: Vec<(String, String, serde_json::Value)> = hooks
-        .tools(&run)
-        .await
-        .iter()
-        .map(|t| {
-            (
-                t.name().to_owned(),
-                t.description().to_owned(),
-                t.parameters_schema(),
-            )
-        })
-        .collect();
-    let turn = TurnContext::new("", &prompt, &[], RUN).with_run_prompts(&prompt);
-    let stopped = match hooks.before_model(&turn).await {
-        TurnDecision::Stop(why) | TurnDecision::Fail(why) => Some(why),
-        _ => None,
-    };
-    let owned = tools
-        .into_iter()
-        .map(|(name, description, parameters)| Offer {
-            owner: bridge.registry().offered_by(RUN, &name),
-            name,
-            description,
-            parameters,
-        })
-        .collect();
-    hooks
-        .finish(&RunOutcome::new(RunEnd::Completed, None))
-        .await;
-    match stopped {
-        Some(why) => Err(format!("a run would stop at its first request: {why}").into()),
-        None => Ok(owned),
     }
 }
 
@@ -1735,170 +1610,15 @@ async fn process_offered(
     Ok((all, added))
 }
 
-/// Waits until the handlers `of` returns stop changing (unchanged for
-/// [`STILL`] once there are some), at most [`SETTLE`]; their names.
-async fn settled(of: impl Fn() -> Vec<String>) -> Vec<String> {
-    let deadline = Instant::now() + SETTLE;
-    let mut last = of();
-    let mut since = Instant::now();
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let now = of();
-        if now != last {
-            last = now;
-            since = Instant::now();
-        } else if !last.is_empty() && since.elapsed() >= STILL {
-            break;
-        }
-    }
-    last
-}
-
-/// Shuts a root of `check`'s down; one whose runtimes do not stop is said.
-async fn shut(root: &Ctx) -> Option<String> {
-    match tokio::time::timeout(Duration::from_secs(10), root.shutdown()).await {
-        Ok(Ok(())) => None,
-        Ok(Err(e)) => Some(format!("shutting its runtimes down: {e}")),
-        Err(_) => Some("its runtimes were still running after 10 s".into()),
-    }
-}
-
-/// A root of its own with yobuild's services on it (`run`'s, with no
-/// scratch — `check` makes none — and not `--once`), for a host started
-/// apart.
-fn services_on(
-    root: &Ctx,
-    session: &Session,
-    manifest: &Manifest,
-    cwd: &Path,
-) -> Result<(), BoxError> {
-    services::provide(root, session)?;
-    super::host::provide(
-        root,
-        std::sync::Arc::new(super::host::Host::new(
-            session.clone(),
-            manifest,
-            cwd,
-            super::gate(manifest, session, cwd, None),
-            false,
-            &[],
-        )),
-    )?;
-    let ask_owner = manifest
-        .builtins
-        .ask_owner
-        .then(|| AskOwner::new(session.clone()));
-    services::provide_ask_owner(root, ask_owner)?;
-    Ok(())
-}
-
-/// What a rutis plugin did alone.
-struct Alone {
-    handlers: Vec<String>,
-    tools: Vec<String>,
-    problems: Vec<String>,
-    notes: Vec<String>,
-}
-
-/// A rutis plugin alone, in its own runtime as `run` loads it: the handlers
-/// its row registers (given [`SETTLE`]), the tools a run is offered from
-/// its row; a row that stopped meanwhile, or a run that would stop, a
-/// problem; tools offered from no row (a Cordis child of a plugin that does
-/// not inject `yoagent`) a note.
-async fn rutis_alone(
-    manifest: &Manifest,
-    plan: &plugins::Plan,
-    session: &Session,
-    name: &str,
-    cwd: &Path,
-) -> Result<Alone, BoxError> {
-    let id = plugins::row_id(name);
-    let row = plan
-        .rows
-        .iter()
-        .find(|row| row.id() == id)
-        .ok_or_else(|| format!("no row {id}"))?
-        .clone();
-    let (runtime, dir) = plan
-        .rutis
-        .iter()
-        .enumerate()
-        .map(|(at, dir)| (plugins::rutis_runtime_name(at), dir))
-        .find(|(runtime, _)| row.runtime_is(runtime))
-        .ok_or_else(|| format!("no runtime for {id}"))?;
-    let root = crate::frontend::host::root()?;
-    let result = async {
-        let bridge = RutisBridge::install(&root)?;
-        services_on(&root, session, manifest, cwd)?;
-        let mut builder = PluginHost::builder().node(&runtime, dir);
-        for service in super::SHARED {
-            builder = builder.share(service);
-        }
-        let runtimes = [(runtime.clone(), dir.clone())];
-        builder = super::kept_environment(builder, manifest, plan, &runtimes);
-        let mut host = builder.start(&root).await?;
-        host.load([row]).await?;
-        let handlers = settled(|| {
-            let mut names: Vec<String> = bridge
-                .registry()
-                .handlers()
-                .into_iter()
-                .filter(|h| h.owner() == id)
-                .map(|h| h.name().to_owned())
-                .collect();
-            names.sort();
-            names
-        })
-        .await;
-        let mut alone = Alone {
-            handlers,
-            tools: Vec::new(),
-            problems: host
-                .stopped(&[])
-                .into_iter()
-                .map(|stopped| format!("it stopped: {stopped}"))
-                .collect(),
-            notes: Vec::new(),
-        };
-        match offered(&bridge).await {
-            Ok(offered) => {
-                for Offer {
-                    name: tool, owner, ..
-                } in offered
-                {
-                    match owner {
-                        Some(owner) if owner.owner() == id => alone.tools.push(tool),
-                        None => alone.notes.push(format!(
-                            "it offers `{tool}` from no plugin row (a child plugin's, its parent not injecting `yoagent`): the tool asks"
-                        )),
-                        Some(_) => {}
-                    }
-                }
-            }
-            Err(e) => alone.problems.push(e.to_string()),
-        }
-        drop(host);
-        Ok::<_, BoxError>(alone)
-    }
-    .await;
-    let shut = shut(&root).await;
-    let mut alone = result?;
-    alone.notes.extend(shut);
-    Ok(alone)
-}
-
 /// What `together` needs (one argument).
 #[allow(non_camel_case_types)]
 struct Together_<'a> {
     manifest: &'a Manifest,
     plan: &'a plugins::Plan,
-    layout: &'a Layout,
     session: &'a Session,
     cwd: &'a Path,
     /// The servers' tools, as their entries judged them.
     server_tools: &'a [Tool],
-    /// The rows that registered handlers alone.
-    expected: &'a [String],
     /// Where the tools' descriptions and schemas go.
     schemas: &'a std::sync::Mutex<Schemas>,
     /// `find_plugin`'s, with `[extend]`.
@@ -1969,36 +1689,21 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
     let Together_ {
         manifest,
         plan,
-        layout,
         session,
         cwd,
         server_tools,
-        expected,
         schemas,
         sources,
         ..
     } = *context;
-    let root = match crate::frontend::host::root() {
-        Ok(root) => root,
-        Err(e) => {
-            agent.problems.push(Problem::new(e.to_string()));
-            return;
-        }
-    };
     let result = async {
-        // `_dsh_home` keeps DSH's private home while the runtime uses it
+        // `_dsh_home` keeps DSH's private home while the process uses it
         // (`_` alone would drop it at once).
         let Started {
-            bridge,
-            host,
             dsh_home: _dsh_home,
             processes,
             ..
-        } = match start(
-            &root, manifest, plan, layout, session, cwd, None, false, context.home,
-        )
-        .await
-        {
+        } = match start(manifest, plan, session, cwd, None, false, context.home).await {
             Ok(started) => started,
             Err(e) => {
                 agent.together = Together::Refused;
@@ -2009,77 +1714,22 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
             }
         };
         agent.together = Together::Started;
-        // A rutis plugin that registered handlers alone registers them here
-        // too, in its own time; one that does not is a problem.
-        let owners = settled(|| {
-            let mut owners: Vec<String> = bridge
-                .registry()
-                .handlers()
-                .iter()
-                .map(|h| h.owner().to_owned())
-                .filter(|owner| expected.contains(owner))
-                .collect();
-            owners.sort();
-            owners.dedup();
-            owners
-        })
-        .await;
-        for row in expected.iter().filter(|row| !owners.contains(row)) {
-            agent.problems.push(Problem::new(format!(
-                "{row} registered its handlers alone, but none with the other plugins"
-            )));
-        }
-        for stopped in host.stopped(&[]) {
-            agent.problems.push(Problem::new(format!("a plugin stopped: {stopped}")));
-        }
         for (plugin, why) in processes.gone() {
             agent.problems.push(Problem::new(format!(
                 "a plugin stopped: {} stopped: {why}",
                 super::stopped_who(manifest, &plugin)
             )));
         }
-        let offered = offered(&bridge).await?;
         let (by_process, _) = process_offered(&processes).await?;
         // The agent's own tools: yoagent's, ask_owner, the servers'.
         let (mut tools, mut seen) = own_tools(manifest, session, cwd, sources);
         seen.extend(by_process.iter().map(|o| (o.name.clone(), (o.description.clone(), o.parameters.clone()))));
-        seen.extend(offered.iter().map(|o| (o.name.clone(), (o.description.clone(), o.parameters.clone()))));
         schemas.lock().unwrap().extend(seen);
         let mut own: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
         own.extend(server_tools.iter().map(|t| t.name.clone()));
-        let adapters = Adapters {
-            pi: plan.pi_handler.clone(),
-            dsh: plan.dsh_handler.clone(),
-        };
-        // The gate's rule (`offered_check`), on the owners kept from the
-        // run: not one of the agent's own, and offered by an owner an entry
-        // allowing the name accepts.
-        let offerers = offerers(manifest, plan);
-        let accepted = |name: &str, owner: Option<&ToolOwner>| {
-            owner.is_some_and(|owner| {
-                offerers
-                    .get(name)
-                    .is_some_and(|all| all.iter().any(|o| o.offers(owner, &adapters)))
-            })
-        };
         let gate_off = manifest.builtins.gate == GateMode::Off;
         tools.extend(server_tools.iter().cloned());
-        for Offer { name, owner, .. } in &offered {
-            let by = owner.as_ref().map_or("no plugin row", |o| o.owner());
-            if own.contains(name) {
-                agent.notes.push(format!(
-                    "`{name}`, offered by {by}, is named like the agent's own tool: yoagent keeps its own"
-                ));
-                continue;
-            }
-            let otherwise = match accepted(name, owner.as_ref()) {
-                true => ToolKind::Allowed,
-                false => ToolKind::Asks,
-            };
-            tools.push(Tool::new(name.clone(), kind_of(gate_off, name, otherwise)));
-        }
-        // The plugin processes' tools, after the bridge's: yoagent keeps
-        // the first of a name, and the gate frees one only for the plugin
+        // The plugin processes' tools: yoagent keeps the first of a name, and the gate frees one only for the plugin
         // that offered it.
         let mut process_tools: Vec<&ProcessOffer> = Vec::new();
         for offer in &by_process {
@@ -2091,9 +1741,7 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
                 ));
                 continue;
             }
-            if offered.iter().any(|o| o.name == *name)
-                || process_tools.iter().any(|o| o.name == *name)
-            {
+            if process_tools.iter().any(|o| o.name == *name) {
                 agent.notes.push(format!(
                     "`{name}`, offered by {by}, is offered by another plugin first: yoagent keeps the first"
                 ));
@@ -2116,53 +1764,32 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
         // no entry allowing it accepts.
         for plugin in &manifest.plugins {
             for name in &plugin.allow {
-                let Some(Offer { owner, .. }) = offered.iter().find(|o| o.name == *name) else {
-                    // A plugin process's: the one yoagent keeps it from.
-                    if let Some(offer) = process_tools.iter().find(|o| o.name == *name) {
-                        let allows = |p: &crate::manifest::Plugin| {
-                            process::runs_as(p) == offer.plugin && p.allow.contains(name)
-                        };
-                        if !manifest.plugins.iter().any(allows) {
-                            agent.notes.push(format!(
-                                "plugin {} allows `{name}`, but it was offered by `{}`, not by it: the tool asks",
-                                plugin.name,
-                                process::label(&offer.plugin)
-                            ));
-                        }
-                        continue;
-                    }
+                // The plugin yoagent keeps it from.
+                let Some(offer) = process_tools.iter().find(|o| o.name == *name) else {
                     agent.notes.push(format!(
                         "plugin {} allows `{name}`, which no plugin offered (a typo, or offered only in some runs)",
                         plugin.name
                     ));
                     continue;
                 };
-                if accepted(name, owner.as_ref()) {
-                    continue;
-                }
-                agent.notes.push(match owner {
-                    Some(owner) => format!(
+                let allows = |p: &crate::manifest::Plugin| {
+                    process::runs_as(p) == offer.plugin && p.allow.contains(name)
+                };
+                if !manifest.plugins.iter().any(allows) {
+                    agent.notes.push(format!(
                         "plugin {} allows `{name}`, but it was offered by `{}`, not by it: the tool asks",
                         plugin.name,
-                        owner.owner()
-                    ),
-                    None => format!(
-                        "plugin {} allows `{name}`, but it was offered from no plugin row (it must inject `yoagent`: a child plugin registers through its parent's row only if the parent does)",
-                        plugin.name
-                    ),
-                });
+                        process::label(&offer.plugin)
+                    ));
+                }
             }
         }
         processes.close().await;
-        drop(host);
         Ok::<_, BoxError>(())
     }
     .await;
     if let Err(e) = result {
         agent.problems.push(Problem::new(e.to_string()));
-    }
-    if let Some(shut) = shut(&root).await {
-        agent.notes.push(shut);
     }
 }
 
@@ -2184,7 +1811,7 @@ mod tests {
             mcp,
             "[extend]: the agent may search the MCP registry and npm for MCP servers (`find_plugin`, versions published 7 or more days ago) and load up to 2 a session (`load_plugin`, in 4 calls): each with the owner's approval before it starts and again with its tools, which all ask, call by call; nothing is written to the manifest"
         );
-        let tail = "; a pi or DSH package loaded runs in a runtime of its own with its tools only: no hooks, grants, config or host services";
+        let tail = "; a pi or DSH package loaded runs in a process of its own with its tools only: no hooks, grants, config or host services";
         assert_eq!(
             with(vec![ExtendKind::Mcp, ExtendKind::Pi]),
             format!(
@@ -2265,11 +1892,11 @@ mod tests {
         let mut dsh = entry("d", Ecosystem::Dsh);
         dsh.guidance_chars = Some(12);
         dsh.notes = vec!["a note".into()];
-        let mut rutis = entry("r", Ecosystem::Rutis);
+        let mut rutis = entry("r", Ecosystem::Plugin);
         rutis.handlers = Some(vec!["a".into(), "b".into()]);
         rutis.grants = vec!["workspace".into(), "wake".into()];
         rutis.confined = true;
-        let mut empty = entry("e", Ecosystem::Rutis);
+        let mut empty = entry("e", Ecosystem::Plugin);
         empty.handlers = Some(Vec::new());
         let agent = Agent {
             name: "x".into(),
@@ -2289,11 +1916,11 @@ mod tests {
              \x20 tools: none\n\
              \x20 prompt guidance: 12 characters\n\
              \x20 note: a note\n\
-             plugin r  rutis ./r.ts  ok\n\
+             plugin r  plugin ./r.ts  ok\n\
              \x20 handlers: a, b\n\
              \x20 grants: workspace, wake\n\
              \x20 confined by the sandbox\n\
-             plugin e  rutis ./e.ts  ok\n\
+             plugin e  plugin ./e.ts  ok\n\
              \x20 handlers: none (it offers no tool)\n\
              agent x: ok\n\
              \x20 tools: read_file (free)\n\
@@ -2398,25 +2025,21 @@ model = "deepseek/deepseek-flash"
 
 [[plugin]]
 name = "plain"
-rutis = "./p.ts"
-runtime = "node"
+plugin = "./p.ts"
 
 [[plugin]]
 name = "folder"
-rutis = "./f.ts"
-runtime = "node"
+plugin = "./f.ts"
 grants = { workspace = true }
 
 [[plugin]]
 name = "wakes"
-rutis = "./w.ts"
-runtime = "node"
+plugin = "./w.ts"
 grants = { wake = true, model = "info" }
 
 [[plugin]]
 name = "env"
-rutis = "./e.ts"
-runtime = "node"
+plugin = "./e.ts"
 grants = { env = ["LANG"] }
 
 [[plugin]]

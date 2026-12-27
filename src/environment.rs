@@ -8,8 +8,6 @@
 
 use std::ffi::OsStr;
 
-use crate::frontend::host::Inherit;
-
 /// The names every runtime, stdio server and helper keeps. None is a
 /// credential yoagent reads nor a name `manifest::secret` flags but `PWD`
 /// (the working folder, whose name is a password's abbreviation) (tested).
@@ -65,14 +63,13 @@ pub(crate) const CODE_LOADING: &[&str] = &["NODE_OPTIONS", "NODE_PATH", "LD_PREL
 /// [`CODE_LOADING`]'s prefix: macOS's dynamic loader's variables.
 pub(crate) const CODE_LOADING_PREFIX: &str = "DYLD_";
 
-/// What every runtime inherits: [`KEPT`] and [`KEPT_PREFIXES`].
-pub(crate) fn inherit() -> Inherit {
-    Inherit::only(KEPT.iter().copied(), KEPT_PREFIXES.iter().copied())
-}
-
-/// `name` is in the kept set.
+/// `name` is in the kept set: one of [`KEPT`], or a name beginning with
+/// one of [`KEPT_PREFIXES`].
 pub(crate) fn kept(name: &OsStr) -> bool {
-    inherit().keeps(name)
+    KEPT.iter().any(|kept| name == *kept)
+        || KEPT_PREFIXES
+            .iter()
+            .any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
 }
 
 /// The proxy variables of [`KEPT`]: one whose value holds a password

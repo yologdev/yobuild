@@ -69,9 +69,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
-use rutis::host::CtxHost;
 use yoagent::{AgentMessage, Content, Message};
 use yobuild::frontend::RunOutcome;
 use yobuild::manifest::Manifest;
@@ -280,15 +278,9 @@ fn run_and_say(
 
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        let root = yobuild::frontend::host::root()?;
-        let ended = run(&root, options).await;
-        // A runtime that does not stop is said after the run's own error;
-        // then where the log is.
-        let stopped = match tokio::time::timeout(Duration::from_secs(10), root.shutdown()).await {
-            Ok(Ok(())) => None,
-            Ok(Err(e)) => Some(format!("shutting down: {e}")),
-            Err(_) => Some("shutting down: plugin runtimes still running after 10 s".to_owned()),
-        };
+        let ended = run(options).await;
+        // (`run` has stopped every plugin process it started.)
+        let stopped: Option<String> = None;
         let code = match ended {
             Err(e) => {
                 eprintln!("yobuild: {e}");
@@ -504,8 +496,8 @@ fn new(args: impl Iterator<Item = String>) -> Result<ExitCode, BoxError> {
     for change in &made.changed {
         out!("  changed: {change}");
     }
-    // A rutis plugin of its own runs in its package, which yobuild does not
-    // install: `npm ci` in each one copied with its lock, first.
+    // A plugin with a package of its own, which yobuild does not install:
+    // `npm ci` in each one copied with its lock, first.
     for file in &made.files {
         if let Some(package) = file.strip_suffix("package-lock.json") {
             out!(

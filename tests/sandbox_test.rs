@@ -1,5 +1,5 @@
 //! The sandbox (design §17), through the binary: with `[sandbox]`, a pi
-//! extension, a DSH plugin, a rutis plugin and a stdio MCP server each
+//! extension, a DSH plugin, a plugin process and a stdio MCP server each
 //! write in the agent's folder and in a folder `write` names, and are
 //! refused writing anywhere else and reading what `hide` names — in `run`
 //! and in `check`, which probes no pi or DSH plugin alone. Linux
@@ -69,19 +69,14 @@ fn dsh_base_version(name: &str) -> String {
 #[test]
 fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let rutis = checkout.join("frontend/plugins/node_modules");
     if !sandbox_here()
         || !required(
             &checkout.join("adapters/pi/node_modules"),
-            "scripts/copy-adapters.sh, then npm ci in adapters/pi",
+            "npm ci in adapters/pi",
         )
         || !required(
             &checkout.join("adapters/dsh/node_modules"),
-            "scripts/copy-adapters.sh, then npm ci in adapters/dsh",
-        )
-        || !required(
-            &rutis.join("@arcships/rutis-runtime"),
-            "npm ci in frontend/plugins",
+            "npm ci in adapters/dsh",
         )
     {
         return;
@@ -141,19 +136,6 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
         ),
     )
     .unwrap();
-    let r = project.join("r");
-    std::fs::create_dir(&r).unwrap();
-    std::os::unix::fs::symlink(&rutis, r.join("node_modules")).unwrap();
-    std::fs::write(r.join("package.json"), r#"{ "type": "module" }"#).unwrap();
-    std::fs::write(
-        r.join("plug.ts"),
-        format!(
-            "{}import {{ definePlugin }} from '@arcships/rutis'\n\
-             export default definePlugin({{ apply() {{ seen() }} }})\n",
-            probe("rutis")
-        ),
-    )
-    .unwrap();
     // A yoagent plugin: a process of its own, with yobuild's copy of the SDK.
     std::fs::write(
         project.join("proc.mjs"),
@@ -188,7 +170,6 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
         "[agent]\nname = \"a\"\nmodel = \"deepseek/deepseek-flash\"\n\
              [[plugin]]\npi = \"./pi.ts\"\n\
              [[plugin]]\ndsh = \"./dsh.ts\"\n\
-             [[plugin]]\nname = \"plug\"\nrutis = \"./r/plug.ts\"\nruntime = \"node\"\n\
              [[plugin]]\nplugin = \"./proc.mjs\"\n\
              [[mcp]]\nname = \"server\"\nnpm = \"./server.sh\"\n\
              [sandbox]\nwrite = [\"../allowed\"]\nhide = [\"../secret\"]\n",
@@ -241,7 +222,7 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{stderr}");
-    for name in ["pi", "dsh", "rutis", "proc", "mcp"] {
+    for name in ["pi", "dsh", "proc", "mcp"] {
         assert_eq!(lines(name, &stderr), 1, "{name}");
     }
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{stderr}");
@@ -286,7 +267,6 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
     for name in ["pi", "dsh", "mcp"] {
         assert!(lines(name, &stderr) >= 1, "{name}");
     }
-    assert_eq!(lines("rutis", &stderr), 2);
     assert_eq!(lines("proc", &stderr), 2);
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
 

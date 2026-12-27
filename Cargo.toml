@@ -23,6 +23,14 @@ include = [
     "/src/prices.json",
     "/sdk/**",
     "/builder/**",
+    "/adapters/yoagent.d.ts",
+    "/adapters/pi/*.ts",
+    "/adapters/pi/*.mjs",
+    "/adapters/pi/package.json",
+    "/adapters/pi/package-lock.json",
+    "/adapters/dsh/*.ts",
+    "/adapters/dsh/*.mjs",
+    "/adapters/dsh/*.json",
     "/frontend/web/index.html",
     "/frontend/web/app.js",
     "/frontend/web/lib.js",
@@ -59,28 +67,12 @@ async-trait = "0.1"
 tempfile = "3"
 # yoagent from its repository, at one commit, until its next release
 # (0.28.4 on crates.io lacks `yoagent::http` and `yoagent::process_group`,
-# which yoagent-plugins needs): `[patch.crates-io]` below gives
-# yoagent-rutis the same one. Not publishable as it is: a release of
+# which yoagent-plugins needs). Not publishable as it is: a release of
 # yobuild waits for yoagent's.
-# yoagent-rutis 0.14 (rutis 0.20.0; no code change since 0.12): runtimes
-# started by rutis-host's `SpawnPlugin`, rows resolved by rutis-loader's
-# `SessionResolver` as `<runtime>:<name>`; hook timings; which plugin
-# offered a tool, by its row; pi's `nestedCalls`. Its adapters are copied
-# by `scripts/copy-adapters.sh` (and its `adapters()` names the crate's own
-# files, read in place: `dsh/host-services.json`). rutis 0.20.0
-# throughout: the runtimes (`frontend/plugins`, the adapters', a gallery
-# agent's plugins) must match, as only neighbouring rutis releases talk to
-# each other.
 yoagent = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }
-# The plugins a manifest names by `plugin = "./file"`: one process and one
-# yoagent `Extension` each. Unreleased: from yoagent's repository, at the
+# Plugins: one process and one yoagent `Extension` each. Unreleased: from yoagent's repository, at the
 # commit yoagent itself is taken at.
 yoagent-plugins = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }
-yoagent-rutis = { version = "0.14", features = ["node", "loader", "probe", "embedded-adapters"] }
-rutis = "0.20.0"
-rutis-bridge = { version = "0.20.0", default-features = false }
-rutis-host = "0.20.0"
-rutis-loader = { version = "0.20.0", features = ["node"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -117,8 +109,3 @@ libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal"] }
 tokio-tungstenite = "0.28"
 tempfile = "3"
-
-# Until yoagent is released with `yoagent::http` and `yoagent::process_group`:
-# yoagent-rutis (crates.io) must build against the same yoagent as yobuild.
-[patch.crates-io]
-yoagent = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }

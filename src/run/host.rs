@@ -1,21 +1,15 @@
 //! The host services (design §12, L1): what a plugin's own app would give
-//! it, offered to every plugin runtime beside `frontend`, `ui` and
-//! `ask_owner`, and answering `Err` for what the manifest did not grant.
-//! Always provided: rutis starts no plugin whose injected service is
-//! missing. A grant is found by the calling row (`caller_row`), as a
-//! [`Caller`]: a rutis plugin's rows are `plugin:<name>[:<row>]`, each with
-//! its plugin's grants; the DSH host's row (`dsh-host`, design §12 "Step
-//! 2") has the DSH plugins' grants, the same on each (the manifest's one
-//! rule); a pi extension's (design §12 "Step 3") are found by its file:
-//! the pi adapter calls through the rows re-providing the services to it
-//! (`pi-host-session` for `wake`, `pi-host-approval` for `ask`, which stay
-//! in the pi runtime: `PluginHostBuilder::local`) and names the extension's
-//! file last, mapped to its plugin (as planned or canonical). The `pi` and
-//! `dsh` rows and a DSH plugin's own `plugin:<name>…` rows get nothing.
-//! Each method serves the kinds it names. Every method refuses arguments
-//! past its own. Against a hostile extension in the pi runtime, which could
-//! name another's file, a pi grant holds for every pi extension (design
-//! §2).
+//! it, answering `Err` for what the manifest did not grant. A plugin's
+//! process reaches them by its host functions (`run::process`), each call
+//! made as a row: a `plugin = …` entry's is `plugin:<name>`, with its
+//! plugin's grants ([`Caller::Plugin`]); the DSH plugins' process calls as
+//! the DSH host's row (`dsh-host`, design §12 "Step 2"), with the DSH
+//! plugins' grants, the same on each (the manifest's one rule); a pi
+//! plugin's process calls as the rows the pi adapter reached these
+//! services through (`pi-host-session` for `wake`, `pi-host-approval` for
+//! `ask`), naming the extension's file last, mapped to its plugin (as
+//! planned or canonical). Each method serves the kinds it names. Every
+//! method refuses arguments past its own.
 //!
 //! Named `host_…`: every shared service reaches every runtime, and DSH has
 //! services of its own named `approval` and `sessions`.
@@ -59,9 +53,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rutis::host::CtxHost;
-use rutis::{Ctx, Error as CordisError};
-use rutis_bridge::session::{host_key, Error, HostDispatch, Reply, Value};
+use crate::frontend::value::{settle, Error, Reply, Value};
 use serde_json::{json, Value as Json};
 
 use super::plugins::{plugin_of, PI_HOST_APPROVAL, PI_HOST_SESSION};
@@ -86,7 +78,7 @@ pub(crate) const DSH_HOST_ROW: &str = "dsh-host";
 #[derive(Clone, Copy)]
 enum Caller<'a> {
     /// A rutis plugin, by its name.
-    Rutis { name: &'a str, grants: &'a Grants },
+    Plugin { name: &'a str, grants: &'a Grants },
     /// The DSH host, for every DSH plugin.
     DshHost { grants: &'a Grants },
     /// A pi plugin, by its name, named by its extension's file through the
@@ -97,7 +89,7 @@ enum Caller<'a> {
 impl<'a> Caller<'a> {
     fn grants(self) -> &'a Grants {
         match self {
-            Caller::Rutis { grants, .. }
+            Caller::Plugin { grants, .. }
             | Caller::DshHost { grants }
             | Caller::Pi { grants, .. } => grants,
         }
@@ -143,9 +135,7 @@ impl Host {
             .filter(|p| {
                 matches!(
                     p.kind,
-                    PluginKind::Rutis { .. }
-                        | PluginKind::Process { .. }
-                        | PluginKind::Hooks { .. }
+                    PluginKind::Process { .. } | PluginKind::Hooks { .. }
                 )
             })
             .map(|p| (p.name.clone(), p.grants.clone()))
@@ -189,7 +179,7 @@ impl Host {
         let name = plugin_of(row)?;
         self.grants
             .get(name)
-            .map(|grants| Caller::Rutis { name, grants })
+            .map(|grants| Caller::Plugin { name, grants })
     }
 
     /// Refused for want of a grant, saying which and what would give it: a
@@ -210,7 +200,7 @@ impl Host {
         row: Option<&str>,
     ) -> Error {
         invalid(match caller {
-            Some(Caller::Rutis { name, .. }) => format!(
+            Some(Caller::Plugin { name, .. }) => format!(
                 "{service}.{method}: not granted to plugin {name} (the manifest's `grants = {{ {grant} = … }}` on its [[plugin]])"
             ),
             Some(Caller::Pi { name, .. }) => format!(
@@ -220,7 +210,7 @@ impl Host {
                 "{service}.{method}: not granted to the DSH plugins (the manifest's `grants = {{ {grant} = … }}` on each DSH [[plugin]])"
             ),
             None => format!(
-                "{service}.{method}: not for {}: only a rutis plugin, or the DSH host for DSH plugins, may be granted it (a pi extension's come through the pi adapter's own rows)",
+                "{service}.{method}: not for {}: only a plugin of the manifest, or the DSH host for DSH plugins, may be granted it",
                 who(row)
             ),
         })
@@ -292,10 +282,10 @@ impl Host {
         }
     }
 
-    /// A method only a rutis plugin's row is served.
+    /// A method only a plugin's own row is served.
     fn rutis_only(&self, signature: &str, row: Option<&str>) -> Error {
         invalid(format!(
-            "{signature}: only a rutis plugin's row is served, not {}",
+            "{signature}: only a plugin's own row is served, not {}",
             who(row)
         ))
     }
@@ -335,14 +325,6 @@ fn one_line(text: &str) -> Option<&str> {
     (!text.is_empty() && !text.contains(breaks)).then_some(text)
 }
 
-/// Provide the three services on `root`.
-pub(crate) fn provide(ctx: &Ctx, host: Arc<Host>) -> Result<(), CordisError> {
-    ctx.provide_at::<dyn HostDispatch>(host_key(WORKSPACE), Arc::new(Workspace(host.clone())))?;
-    ctx.provide_at::<dyn HostDispatch>(host_key(SESSION), Arc::new(SessionService(host.clone())))?;
-    ctx.provide_at::<dyn HostDispatch>(host_key(APPROVAL), Arc::new(Approval(host)))?;
-    Ok(())
-}
-
 /// A call from a `plugin = …` process (`run/process.rs`), which has no
 /// rutis row: served as its manifest row's (`plugin:<name>`), so the same
 /// grants and words hold. `args` in the method's order; the answer once it
@@ -375,7 +357,7 @@ pub(crate) async fn call_from(
         other => return Err(format!("no host service `{other}`")),
     };
     let value = reply.map_err(|e| e.to_string())?;
-    match rutis_bridge::session::settle(value).await {
+    match settle(value).await {
         Ok(Value::Data(json)) => Ok(json),
         Ok(_) => Err(format!("{service}.{method}: an answer that is not data")),
         Err(e) => Err(e.to_string()),
@@ -396,10 +378,7 @@ fn args(value: Value, max: usize, signature: &str) -> Result<Vec<Json>, Error> {
                 .map(Value::json)
                 .collect::<Result<Vec<Json>, _>>()
         })
-        .map_err(|e| match e {
-            Error::Value(why) => invalid(format!("{signature}: {why}")),
-            other => other,
-        })?;
+        .map_err(|Error::Value(why)| invalid(format!("{signature}: {why}")))?;
     match args.len() > max {
         true => Err(invalid(format!(
             "{signature}: {} argument(s) given, at most {max}",
@@ -442,17 +421,6 @@ impl Workspace {
     }
 }
 
-impl HostDispatch for Workspace {
-    fn invoke(&self, method: &str, value: Value) -> Reply {
-        let row = rutis_bridge::session::caller_row();
-        self.invoke_from(row.as_ref().map(|r| r.id()), method, value)
-    }
-
-    fn methods(&self) -> Option<Json> {
-        Some(json!({ "cwd": "sync", "trusted": "sync" }))
-    }
-}
-
 struct SessionService(Arc<Host>);
 
 impl SessionService {
@@ -472,7 +440,7 @@ impl SessionService {
                 args(value, 0, &signature)?;
                 match caller {
                     Some(Caller::DshHost { .. }) => Err(host.rutis_only(&signature, row)),
-                    Some(Caller::Rutis { grants, .. })
+                    Some(Caller::Plugin { grants, .. })
                         if grants.model == Some(ModelGrant::Info) =>
                     {
                         Ok(Value::Data(host.model.clone()))
@@ -492,9 +460,8 @@ impl SessionService {
                 let (caller, args) = match found {
                     Ok(found) => found,
                     Err(e) => {
-                        if let Error::Value(why) = &e {
-                            host.say_wake_refused("A pi extension's", why);
-                        }
+                        let Error::Value(why) = &e;
+                        host.say_wake_refused("A pi extension's", why);
                         return Err(e);
                     }
                 };
@@ -519,7 +486,7 @@ impl SessionService {
         let signature = format!("{SESSION}.wake(text)");
         let args = args(value, 1, &signature)?;
         let tag = match caller.filter(|c| c.grants().wake) {
-            Some(Caller::Rutis { name, .. }) => format!("[plugin {name}]"),
+            Some(Caller::Plugin { name, .. }) => format!("[plugin {name}]"),
             Some(Caller::DshHost { .. }) => "[DSH plugin]".to_owned(),
             Some(Caller::Pi { name, .. }) => format!("[pi extension {name}]"),
             None => return Err(host.not_granted_to(caller, SESSION, "wake", "wake", row)),
@@ -599,17 +566,6 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     }
 }
 
-impl HostDispatch for SessionService {
-    fn invoke(&self, method: &str, value: Value) -> Reply {
-        let row = rutis_bridge::session::caller_row();
-        self.invoke_from(row.as_ref().map(|r| r.id()), method, value)
-    }
-
-    fn methods(&self) -> Option<Json> {
-        Some(json!({ "info": "sync", "model": "sync", "wake": "sync" }))
-    }
-}
-
 struct Approval(Arc<Host>);
 
 impl Approval {
@@ -667,9 +623,9 @@ impl Approval {
                         _ => return Err(invalid(format!("{signature}: not a pi extension"))),
                     },
                     false => match host.caller(row) {
-                        Some(Caller::Rutis { name, .. }) => format!("plugin {name}"),
+                        Some(Caller::Plugin { name, .. }) => format!("plugin {name}"),
                         _ => return Err(invalid(format!(
-                            "{signature}: only a rutis plugin's row may ask, not {} (DSH's approvals reach the owner through DSH's own)",
+                            "{signature}: only a plugin's own row may ask, not {} (DSH's approvals reach the owner through DSH's own)",
                             who(row)
                         ))),
                     },
@@ -725,17 +681,6 @@ impl Approval {
     }
 }
 
-impl HostDispatch for Approval {
-    fn invoke(&self, method: &str, value: Value) -> Reply {
-        let row = rutis_bridge::session::caller_row();
-        self.invoke_from(row.as_ref().map(|r| r.id()), method, value)
-    }
-
-    fn methods(&self) -> Option<Json> {
-        Some(json!({ "judge": "sync", "ask": "async" }))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -754,8 +699,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let text = format!(
             "[agent]\nname = \"a\"\nmodel = \"xai/grok-4.7\"\n\
-             [[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\ngrants = {{ {grants} }}\n\
-             [[plugin]]\nrutis = \"./q.ts\"\nruntime = \"node\"\n\
+             [[plugin]]\nplugin = \"./p.ts\"\ngrants = {{ {grants} }}\n\
+             [[plugin]]\nplugin = \"./q.ts\"\n\
              [[plugin]]\ndsh = \"./d.ts\"\n"
         );
         let manifest = Manifest::parse(&text, &dir.path().join("agent.toml"), dir.path()).unwrap();
@@ -787,7 +732,7 @@ mod tests {
 
     async fn settled(reply: Reply) -> Result<Json, String> {
         let Ok(value) = reply else { panic!("refused") };
-        match rutis_bridge::session::settle(value).await {
+        match settle(value).await {
             Ok(Value::Data(json)) => Ok(json),
             Ok(_) => panic!("expected data"),
             Err(e) => Err(e.to_string()),
@@ -858,7 +803,9 @@ mod tests {
         ] {
             let e = error(w.invoke_from(row, "cwd", list(vec![])));
             assert!(
-                e.contains(&format!("cwd: not for {who}: only a rutis plugin")),
+                e.contains(&format!(
+                    "cwd: not for {who}: only a plugin of the manifest"
+                )),
                 "{e}"
             );
             assert_eq!(
@@ -992,10 +939,10 @@ mod tests {
             let e = error(w.invoke_from(row, "cwd", list(vec![])));
             assert!(e.contains(&format!("cwd: not for {who}")), "{e}");
         }
-        // Not served what only a rutis plugin is.
+        // Not served what only a plugin's own row is.
         let e = error(w.invoke_from(DSH_HOST, "trusted", list(vec![])));
         assert!(
-            e.contains("trusted(): only a rutis plugin's row is served, not the DSH host"),
+            e.contains("trusted(): only a plugin's own row is served, not the DSH host"),
             "{e}"
         );
         let s = SessionService(host.clone());
@@ -1004,7 +951,7 @@ mod tests {
         let a = Approval(host);
         let e = error(a.invoke_from(DSH_HOST, "ask", list(vec![json!("ok?")])));
         assert!(
-            e.contains("only a rutis plugin's row may ask, not the DSH host"),
+            e.contains("only a plugin's own row may ask, not the DSH host"),
             "{e}"
         );
         // `wake` not granted: said as the DSH plugins' grant.
@@ -1225,9 +1172,7 @@ mod tests {
         let ask = |row, args: Vec<Json>| a.invoke_from(row, "ask", list(args));
         // Only from a plugin's row, one line.
         for row in [None, Some("pi"), D] {
-            assert!(
-                error(ask(row, vec![json!("Delete it?")])).contains("only a rutis plugin's row")
-            );
+            assert!(error(ask(row, vec![json!("Delete it?")])).contains("only a plugin's own row"));
         }
         assert!(error(ask(Q, vec![json!("a\u{2029}b")])).contains("one non-empty line"));
         assert!(error(ask(Q, vec![json!("a\nb")])).contains("one non-empty line"));

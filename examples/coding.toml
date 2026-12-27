@@ -1,4 +1,4 @@
-# A coding agent in the terminal (what examples/coding_agent.rs is, without
+# A coding agent in the terminal (what examples/coding_agent.rs was, without
 # its --watch): yoagent's tools, a pi extension as the approval policy
 # (confirm-dangerous.ts asks before `rm -rf` and the like), DeepSeek
 # Harness's web search and ask-user tool, and links for search results in the
