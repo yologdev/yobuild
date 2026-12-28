@@ -143,7 +143,9 @@ impl Host {
             .filter(|p| {
                 matches!(
                     p.kind,
-                    PluginKind::Rutis { .. } | PluginKind::Process { .. }
+                    PluginKind::Rutis { .. }
+                        | PluginKind::Process { .. }
+                        | PluginKind::Hooks { .. }
                 )
             })
             .map(|p| (p.name.clone(), p.grants.clone()))

@@ -324,11 +324,11 @@ fn only_registry_packages_with_npm_names() {
 fn a_plugin_names_one_ecosystem_and_a_rutis_one_its_runtime() {
     assert_eq!(
         error(&with("[[plugin]]\npi = \"a@1.0.0\"\ndsh = \"b@1.0.0\"\n")),
-        "6:7: a [[plugin]] names exactly one of pi, dsh, rutis or plugin"
+        "6:7: a [[plugin]] names exactly one of pi, dsh, rutis, plugin or hooks"
     );
     assert_eq!(
         error(&with("[[plugin]]\nconfig = {}\n")),
-        "4:1: a [[plugin]] names exactly one of pi, dsh, rutis or plugin"
+        "4:1: a [[plugin]] names exactly one of pi, dsh, rutis, plugin or hooks"
     );
     assert_eq!(
         error(&with("[[plugin]]\nrutis = \"./x.ts\"\n")),
@@ -1203,6 +1203,43 @@ fn a_models_limits_are_known_from_a_preset_or_a_provider_that_carries_them() {
 }
 
 #[test]
+fn hooks_names_a_hooks_file_and_takes_a_policy_and_an_env_grant_only() {
+    let plugin = |rest: &str| format!("{MINIMAL}[[plugin]]\n{rest}");
+    let m = read(&plugin(
+        "hooks = \"./.claude/settings.json\"\npolicy = true\ngrants = { env = [\"CHECK_HOME\"] }\n",
+    ))
+    .unwrap();
+    let p = &m.plugins[0];
+    assert_eq!(p.name, "settings");
+    let PluginKind::Hooks { path } = &p.kind else {
+        panic!("{:?}", p.kind)
+    };
+    assert_eq!(path, &m.dir.join(".claude/settings.json"));
+    assert!(p.policy && p.allow.is_empty() && p.config.is_none());
+    assert_eq!(p.grants.names(), ["env"]);
+    assert_eq!(
+        error(&plugin("hooks = \"hooks.json\"\n")),
+        "5:9: \"hooks.json\": `hooks` names a hooks file (`./hooks.json`: an event's name, then its hook scripts): its path begins with ./, ../ or /"
+    );
+    assert_eq!(
+        error(&plugin("hooks = \"./h.json\"\nallow = [\"x\"]\n")),
+        "6:9: a hooks plugin takes no `allow` (it offers no tools)"
+    );
+    assert_eq!(
+        error(&plugin("hooks = \"./h.json\"\nconfig = { a = 1 }\n")),
+        "6:10: a hooks plugin takes no `config` (its hooks file is its settings)"
+    );
+    assert_eq!(
+        error(&plugin("hooks = \"./h.json\"\ngrants = { wake = true }\n")),
+        "6:19: a hooks plugin takes `env` only, not `wake` (hook scripts run in the agent's folder and call no host service)"
+    );
+    assert_eq!(
+        error(&plugin("hooks = \"./h.json\"\nplugin = \"./a.mjs\"\n")),
+        "5:9: a [[plugin]] names exactly one of pi, dsh, rutis, plugin or hooks"
+    );
+}
+
+#[test]
 fn a_plugin_is_a_local_program_started_by_its_name() {
     let plugin = |rest: &str| format!("{MINIMAL}[[plugin]]\n{rest}");
     let m = read(&plugin(
@@ -1243,7 +1280,7 @@ fn a_plugin_is_a_local_program_started_by_its_name() {
     );
     assert_eq!(
         error(&plugin("plugin = \"./a.mjs\"\npi = \"./b.ts\"\n")),
-        "5:10: a [[plugin]] names exactly one of pi, dsh, rutis or plugin"
+        "5:10: a [[plugin]] names exactly one of pi, dsh, rutis, plugin or hooks"
     );
     assert_eq!(
         error(&plugin(

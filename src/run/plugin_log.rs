@@ -236,6 +236,11 @@ impl Said {
             Some(row) if self.pi_rows.iter().any(|r| r == row) => {
                 self.ignored(row, line.text).or_else(|| self.pi(line.text))
             }
+            // Any plugin process: what its adapter has no place for
+            // (`hooks-host.mjs`).
+            Some(row) if row.starts_with("plugin:") && line.text.starts_with("[hooks] ") => {
+                self.ignored(row, line.text)
+            }
             Some(DSH_HOST_ROW) if line.level <= Level::WARN => {
                 dsh_host(line.text).and_then(|text| keyed(None, text))
             }
@@ -264,7 +269,10 @@ impl Said {
     fn ignored(&self, row: &str, line: &str) -> Option<(Note, String)> {
         self.checking.as_ref()?;
         let plugin = super::plugins::plugin_of(row)?;
-        let rest = line.strip_prefix("[pi] not available in yoagent, ignored: ")?;
+        let rest = ["[pi] ", "[hooks] "]
+            .iter()
+            .find_map(|by| line.strip_prefix(by))?
+            .strip_prefix("not available in yoagent, ignored: ")?;
         keyed(Some(plugin.to_owned()), format!("{IGNORED}{rest}"))
     }
 

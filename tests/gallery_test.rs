@@ -712,14 +712,11 @@ fn holds_all(
         let notes = notes.as_array().map(Vec::as_slice).unwrap_or_default();
         for note in notes {
             let n = note.as_str().unwrap();
-            // A pi package's skills, which yobuild does not load (pi-lens
-            // ships four).
-            let skills = n.starts_with("plugin ") && n.contains(" skills are not loaded (");
             // What `[extend]` lets the agent do, said whenever it is there
             // (counted below: once).
             let extend = is_extend(n);
             assert!(
-                n == GRANTED_DSH || n.starts_with(KEPT) || here(n) || skills || extend,
+                n == GRANTED_DSH || n.starts_with(KEPT) || here(n) || extend,
                 "{report:#}"
             );
             if n.starts_with(KEPT) {

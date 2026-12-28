@@ -114,6 +114,9 @@ pub(crate) struct Plan {
     /// What loads only in part, or is set and has no effect: said before the
     /// agent starts.
     pub notes: Vec<String>,
+    /// The skills the manifest's packages ship (`run/skills.rs`), for the
+    /// agent.
+    pub skills: super::skills::Taken,
     /// The modules of the DSH plugins' rows: the services they inject are
     /// checked once the runtime runs.
     pub dsh_modules: Vec<String>,
@@ -394,6 +397,8 @@ pub(crate) fn plan(
         keys: manifest.key_variables(),
         sandbox: sandbox.clone(),
     };
+    // Each pi package's skills, in the manifest's order.
+    let mut skills: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut plan = Plan {
         sandbox,
         pi_handler: format!("pi-extensions-{suffix}"),
@@ -416,6 +421,7 @@ pub(crate) fn plan(
                     return Err(failed("a pi extension takes no config".into()));
                 }
                 let found = pi_extensions(layout, sets, plugin, source, &keys).map_err(failed)?;
+                skills.push((plugin.name.clone(), found.skills.clone()));
                 // Each file as planned (how the adapter names it back) and
                 // canonical (how a tool's source is compared); one file is
                 // one plugin's: two would have the adapter and yobuild apply
@@ -487,7 +493,7 @@ pub(crate) fn plan(
                 dsh_rows.extend(rows);
             }
             // A process of its own (`run/process.rs`): no row, no runtime.
-            PluginKind::Process { .. } => {}
+            PluginKind::Process { .. } | PluginKind::Hooks { .. } => {}
             PluginKind::Rutis { path, runtime, .. } => {
                 if *runtime != Runtime::Node {
                     return Err(failed(
@@ -585,6 +591,8 @@ pub(crate) fn plan(
     // The manifest's rows are `plugin:…`, yobuild's are not; and a bundle
     // could still repeat a row.
     unique(&plan.rows)?;
+    plan.skills = super::skills::take(&skills);
+    plan.notes.extend(plan.skills.notes.iter().cloned());
     Ok(plan)
 }
 
@@ -610,6 +618,8 @@ fn exists(path: &Path) -> Result<(), BoxError> {
 /// A pi plugin's extensions, and what it ships that yobuild does not load.
 pub(crate) struct PiFound {
     pub extensions: Vec<Json>,
+    /// The `SKILL.md` of each skill the package names.
+    pub skills: Vec<PathBuf>,
     pub notes: Vec<String>,
 }
 
@@ -633,6 +643,7 @@ fn pi_extensions(
     if dir.is_file() {
         return Ok(PiFound {
             extensions: vec![json!(dir)],
+            skills: Vec::new(),
             notes: Vec::new(),
         });
     }
@@ -658,7 +669,28 @@ pub(crate) fn pi_package(
     if extensions.is_empty() {
         return Err(format!("no pi extension in {}", dir.display()).into());
     }
-    let skipped: Vec<String> = ["skills", "prompts", "themes"]
+    // Only what is the package's own: a skill's folder is read by the
+    // agent, whatever tools it has.
+    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut outside = Vec::new();
+    let skills = found
+        .texts("skills")?
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|file| {
+            let inside = file
+                .canonicalize()
+                .is_ok_and(|real| real.starts_with(&root));
+            if !inside {
+                outside.push(format!(
+                    "{who}: its skill {} is not loaded: it is not inside the package",
+                    file.display()
+                ));
+            }
+            inside
+        })
+        .collect();
+    let skipped: Vec<String> = ["prompts", "themes"]
         .into_iter()
         .map(|key| Ok((key, found.list(key)?.len())))
         .collect::<Result<Vec<_>, BoxError>>()?
@@ -666,14 +698,18 @@ pub(crate) fn pi_package(
         .filter(|(_, n)| *n > 0)
         .map(|(key, n)| format!("{n} {key}"))
         .collect();
-    let notes = match skipped.is_empty() {
-        true => Vec::new(),
-        false => vec![format!(
-            "{who}: its {} are not loaded (yobuild loads pi extensions only)",
+    let mut notes = outside;
+    if !skipped.is_empty() {
+        notes.push(format!(
+            "{who}: its {} are not loaded (yobuild loads a pi package's extensions and skills)",
             skipped.join(", ")
-        )],
-    };
-    Ok(PiFound { extensions, notes })
+        ));
+    }
+    Ok(PiFound {
+        extensions,
+        skills,
+        notes,
+    })
 }
 
 /// A manifest plugin's row id, `plugin:<name>` (a DSH package's rows add

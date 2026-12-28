@@ -146,7 +146,10 @@ price`").
 
 **`[[plugin]]`** names exactly one of:
 - `pi = "<package>@<version>"` or a path (`./ext.ts`, a folder): a pi
-  extension or package. No `config`. Its skills are not loaded. Or
+  extension or package. No `config`. The skills a package ships are
+  given to the agent (listed in its system prompt; it reads one when a
+  task fits — `check` lists them under the entry as `skills`); its
+  prompts and themes are not loaded. Or
   `pi = "yobuild:confirm-dangerous"`, yobuild's own (`parts.md`).
 - `dsh = "<package>@<version>"` or a path: a DeepSeek Harness plugin.
   `config` is the plugin's own. Its skills are not loaded either (`check
@@ -176,6 +179,28 @@ price`").
   (Python) find yobuild's copy of the SDK. Its hooks judge and change the
   agent's run (`policy = true` needs a `beforeTool` hook); `config` is
   what its `config` host function answers.
+- `hooks = "<path>"` (`./`, `../` or `/`): other agents' hook scripts,
+  unchanged. The file is the settings shape those agents share — `{
+  "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type":
+  "command", "command": "./check.sh", "timeout": 30 }] }] } }` (`timeout`
+  in seconds, 600 at most and by default) — and
+  yobuild's hooks adapter runs its commands as one plugin: each gets one
+  JSON object on its standard input and answers by its exit code (0, or
+  2 to block, its stderr the reason) and optional JSON on its standard
+  output. `PreToolUse` judges a call before it runs (allow, deny, `ask`
+  → the owner is asked, `updatedInput` → new arguments), `PostToolUse`
+  adds to a tool's result, `UserPromptSubmit` can block a task, `Stop`
+  can send the agent on. Tools carry the names the scripts match:
+  `bash` is `Bash` (`command`), `read_file` `Read`, `write_file`
+  `Write`, `edit_file` `Edit` (`file_path`, `old_string`,
+  `new_string`), `list_files` `Glob`, `search` `Grep`, a server's tool
+  `mcp__<server>__<tool>`. A `PreToolUse` hook that fails (it cannot
+  start, runs out of time, exits with anything but 0 or 2) denies the
+  call. Other events and hooks that are not commands are not run
+  (`check` lists them). The commands run in the agent's folder
+  (`CLAUDE_PROJECT_DIR` is it). Takes `policy = true` and an `env`
+  grant; no `allow`, `config` or other grants. The name: the file's
+  stem.
 
 And optionally:
 - `name`: unique among plugins and servers. The default: a package's

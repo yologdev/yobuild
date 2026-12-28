@@ -171,7 +171,17 @@ impl LoadPlugin {
                         let found = found.map_err(|e| format!("{package_}: {e}"))?;
                         Found::Pi {
                             extensions: found.extensions,
-                            notes: found.notes,
+                            notes: {
+                                // (A loaded package gets its tools only.)
+                                let mut notes = found.notes;
+                                if !found.skills.is_empty() {
+                                    notes.push(format!(
+                                        "{package_}: its {} skills are not loaded (a loaded package runs with its tools only)",
+                                        found.skills.len()
+                                    ));
+                                }
+                                notes
+                            },
                         }
                     }
                     Set::Mcp => return Err("an MCP server is not loaded as a package".into()),

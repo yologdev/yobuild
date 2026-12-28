@@ -6670,3 +6670,55 @@ yoagent plugin protocol, started and stopped by `run/process.rs` like a
   "unchanged"), and a host-given name on a plugin's log lines (a plugin
   names itself today, so one process plugin could log in a pi plugin's
   name).
+
+### The exact conversions (step E)
+
+Three things a package or a project can hold are taken in as they are,
+with no shim that could be wrong about them.
+
+- **Skills.** A pi package's manifest names its skill folders
+  (`<name>/SKILL.md`, the AgentSkills format). They are given to the
+  agent as yoagent's `SkillSet`: each one's name, description and place
+  in the system prompt, read with `read_file` when a task fits. Nothing
+  is copied: a skill is read where its package is installed, and only
+  the skills the package names are taken (linked into a folder of their
+  own for the moment of loading). The read-only tool set may read those
+  folders beside the agent's own, so a skill whose folder is not inside
+  its package is left out, with a note. One that does not read, and a name
+  two packages share (the later plugin's is used), are notes. `check`
+  lists them on the entry. A package the agent loads itself
+  (`load_plugin`) still comes with its tools only.
+- **MCP server entries.** A pi package has none. A DSH package's are
+  decided with DSH itself (step F).
+- **Hook scripts.** `hooks = "./hooks.json"` is a plugin whose program
+  is yobuild's own hooks adapter (`builder/hooks/hooks-host.mjs`, on the
+  Node SDK), told the hooks file. The file is the settings shape other
+  agents share: an event's name, then groups of a `matcher` and command
+  hooks. The adapter runs each command with one JSON object on its
+  standard input and reads its exit code and optional JSON answer.
+
+  | Event | yoagent hook | What a script decides |
+  |---|---|---|
+  | `PreToolUse` | `before_tool` | allow; deny (exit 2, or `permissionDecision: "deny"`); `ask` → the owner is asked (`approval.ask`); `updatedInput` → the call's new arguments |
+  | `PostToolUse` | `after_tool` | what it says (exit 2's stderr, a `block` reason, `additionalContext`) is added to the tool's result |
+  | `UserPromptSubmit` | `input` | block → the task is rejected; what it adds reaches the model as a note |
+  | `Stop` | `stop` | block → the agent goes on, told why |
+
+  Tools are named as the scripts match them (`bash` → `Bash`,
+  `read_file` → `Read`, `write_file` → `Write`, `edit_file` → `Edit`,
+  `list_files` → `Glob`, `search` → `Grep`, a server's tool →
+  `mcp__<server>__<tool>`), with their arguments under those tools'
+  names (`file_path`, `old_string`, `new_string`). The matching hooks of
+  one call run side by side; deny wins over ask, ask over allow.
+
+  Stricter than the agents the scripts were written for, on purpose: a
+  `PreToolUse` hook that cannot answer — it cannot be started, runs out
+  of time, exits with anything but 0 or 2, writes an answer that begins
+  as JSON and does not read — denies the call, and so do two hooks that
+  give one call different arguments; a
+  `UserPromptSubmit` hook that cannot answer rejects the task. Events
+  with no place in yoagent, and hooks that are not commands, are not
+  run; `check` lists them. It takes `policy = true` and an `env` grant,
+  and nothing else: hook scripts run in the agent's folder with the kept
+  environment, confined by `[sandbox]` like any plugin.
+
