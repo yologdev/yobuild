@@ -17,8 +17,8 @@
 //! ```
 //!
 //! Paths in the manifest are relative to its folder. Reading a manifest has
-//! no effect on the process: the budget's price is looked up in yoagent's
-//! bundled table directly.
+//! no effect on the process: the budget's price is looked up in yobuild's
+//! own table (`crate::prices::shipped`) directly.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -28,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use toml::Spanned;
 use yoagent::provider::model::OpenAiCompat;
-use yoagent::provider::{ModelConfig, PriceTable};
+use yoagent::provider::ModelConfig;
 
 use crate::builtins::Report;
 
@@ -188,19 +188,23 @@ impl Model {
     /// generic constructor, whose limits are often smaller (about 128K in
     /// and 4K out for many providers; DeepSeek's and Meta's carry their
     /// models' own) — [`limits_known`](Self::limits_known) says which. It
-    /// carries a price only once the process enabled yoagent's price table
-    /// (`yoagent::provider::prices::enable_bundled`, done by `yobuild run`).
+    /// carries a price only once the process installed a price table
+    /// (`crate::prices`, done by `yobuild run`).
     pub fn config(&self) -> ModelConfig {
         ModelConfig::preset(&self.provider, &self.id).unwrap_or_else(|| self.generic())
     }
 
     /// Whether [`config`](Self::config)'s context window and output limit are
-    /// this model's: a preset, or a provider whose generic constructor
-    /// carries its models' limits (DeepSeek, Meta). Otherwise they are the
-    /// provider's defaults, a guess.
+    /// this model's: a preset, a provider whose generic constructor
+    /// carries its models' limits (DeepSeek, Meta), or a model yoagent has
+    /// limits for as data (`ModelLimits::of`: its bundled ones, or a price
+    /// table's the process installed). Otherwise they are the provider's
+    /// defaults, a guess.
     pub fn limits_known(&self) -> bool {
         OWN_LIMITS.contains(&self.provider.as_str())
             || ModelConfig::preset(&self.provider, &self.id).is_some()
+            || (self.base_url.is_none()
+                && yoagent::provider::ModelLimits::of(&self.provider, &self.id).is_some())
     }
 
     /// The provider's generic constructor for this id (no preset).
@@ -1627,10 +1631,10 @@ fn limits(raw: RawLimits, model: &Model) -> Result<Limits, Located> {
             let m = format!("{key} {usd}: a number of dollars more than 0");
             return Err((budget.span(), m));
         }
-        // The table `yobuild run` enables; read here without enabling it.
+        // yobuild's own table (`crate::prices`), read without installing it.
         let priced = model
             .config()
-            .with_prices(&PriceTable::builtin())
+            .with_prices(crate::prices::shipped())
             .cost
             .is_some();
         if !priced {

@@ -1894,7 +1894,8 @@ async fn check_runs_a_plugin_that_injects_the_host_services() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn check_notes_a_model_whose_limits_are_guesses() {
-    // No preset, not DeepSeek or Meta: the provider's default limits, said
+    // No limits yoagent knows (no preset, not DeepSeek or Meta, none in its
+    // data): the provider's default limits, said
     // for the agent — a note, not a problem.
     let dir = tempfile::tempdir().unwrap();
     let write = |model: &str| {
@@ -1916,7 +1917,7 @@ async fn check_notes_a_model_whose_limits_are_guesses() {
         .agent
         .notes
         .iter()
-        .filter(|n| n.contains("no preset"))
+        .filter(|n| n.contains("knows no limits"))
         .collect();
     assert_eq!(noted.len(), 1, "{}", report.text());
     for part in [
@@ -1931,7 +1932,11 @@ async fn check_notes_a_model_whose_limits_are_guesses() {
         write(model);
         let report = check_dir(dir.path()).await;
         assert!(
-            !report.agent.notes.iter().any(|n| n.contains("no preset")),
+            !report
+                .agent
+                .notes
+                .iter()
+                .any(|n| n.contains("knows no limits")),
             "{model}: {}",
             report.text()
         );

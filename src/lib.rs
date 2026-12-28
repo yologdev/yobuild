@@ -31,6 +31,7 @@ pub mod frontend;
 pub(crate) mod hints;
 pub mod install;
 pub mod manifest;
+pub mod prices;
 pub mod run;
 pub mod run_log;
 pub mod runtime;

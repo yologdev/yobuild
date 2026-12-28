@@ -231,9 +231,11 @@ Rules:
   and `env`) or `url` (HTTP, with `headers`).
 - **A budget needs a price.** `budget_usd` (dollars per run, more than
   zero) and `session_budget_usd` (across the session's runs) use
-  yoagent's `Budget::for_model` with the bundled price table, which
-  `yobuild run` enables once at start (`prices::enable_bundled()`); reading
-  the manifest looks the price up without enabling anything. A manifest
+  yoagent's `Budget::for_model` with yobuild's own price table
+  (`src/prices.json`; yoagent bundles none since 0.28), under the live one
+  (models.dev) that `yobuild run` fetches for a real model, through a
+  cache, at most once a day; reading the manifest looks the price up in
+  yobuild's own, with no network and without installing anything. A manifest
   that sets it for an unpriced model is refused:
   `budget_usd set, but acme/m1 has no price`. (DeepSeek is priced since
   yoagent 0.25.6, at its peak rate: an upper bound.)
@@ -270,7 +272,7 @@ An unknown provider without `base_url` is an error that lists the known
 providers; `base_url` without `api_key_env` says it is missing; either key
 for a known provider is refused, and `api_key_env` for a local one (it
 takes no key; `yobuild run` passes an empty one, so yoagent's fallback key
-never reaches it). A `base_url` is https, or http on this machine. Prices come from the bundled table; a provider missing from it
+never reaches it). A `base_url` is https, or http on this machine. Prices come from yobuild's own table and the live one; a provider missing from both
 runs, but without `budget_usd` or cost facts.
 
 ## 3. The built-ins

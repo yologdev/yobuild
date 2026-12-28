@@ -109,6 +109,10 @@ found. Nobody is there to answer:
   only that message — unless it runs with `--resume`, which continues
   the session the first run saved (its open question asked again, as
   `#1`, and left open), so the model sees both runs (`sees` can check it).
+- `search`'s `pattern` is a regular expression, on every machine: write
+  a literal `(`, `)`, `{`, `+`, `?` or `|` with a backslash (`"eval\\("`
+  in a reply file's JSON). An unclosed `(` is an error result (`✗`), not
+  "no matches".
 - A tool that runs and fails (a search engine down, a rate limit, a page
   not found) prints `✗ <its own error>` — not `Tool call denied: …`. That
   is the tool's day, not the manifest: run again, or script around it.

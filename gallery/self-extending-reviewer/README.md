@@ -157,3 +157,11 @@ One search failed on the day: `eval\(` as a pattern (`Search error:
 grep: parentheses not balanced`). Without ripgrep, yoagent's `search`
 falls back to `grep`, which reads `\(` as a group. The agent searched
 `eval` instead.
+
+### One hand edit
+
+`scripts/blocked.json`'s `search` pattern was `eval(` as built; it is `eval\(` now,
+changed by hand when yobuild moved to yoagent 0.28. `search` takes a
+regular expression: `rg` always refused an unclosed `(`, and since
+yoagent 0.28.2 the `grep` it falls back to (where no `rg` is installed)
+reads `(` as `rg` does. Nothing else of the agent was touched.

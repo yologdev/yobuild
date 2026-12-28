@@ -1170,10 +1170,15 @@ fn a_models_limits_are_known_from_a_preset_or_a_provider_that_carries_them() {
     assert!(known("deepseek/deepseek-flash") && known("meta/muse-spark-1.2"));
     assert!(!known("xai/grok-4.7-fast") && !known("openai/gpt-4o"));
     assert!(!known("ollama/llama3"));
+    // Limits yoagent has as data, without a preset: known too, but only at
+    // the provider's own endpoint.
+    assert!(known("anthropic/claude-opus-4-6"));
+    let elsewhere = read("[agent]\nname = \"a\"\nmodel = \"acme/claude-opus-4-6\"\nbase_url = \"https://acme.example/v1\"\napi_key_env = \"ACME_KEY\"\n").unwrap();
+    assert!(!elsewhere.agent.model.limits_known());
     // Every model yoagent prices under a provider a manifest names has known
     // limits: a yoagent bump adding a priced model without a preset (and not
     // DeepSeek's or Meta's) fails here, before every agent using it is noted.
-    for (provider, id, _) in PriceTable::builtin().iter() {
+    for (provider, id, _) in crate::prices::shipped().iter() {
         if PROVIDERS.iter().any(|(p, _)| *p == provider) {
             assert!(known(&format!("{provider}/{id}")), "{provider}/{id}");
         }

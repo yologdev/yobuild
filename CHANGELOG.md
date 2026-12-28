@@ -5,6 +5,30 @@ base changed**, because a lock with DSH plugins records it: when it
 changed, `--locked` refuses such a lock, and one run without `--locked`
 locks it again (commit the new lock).
 
+## Unreleased
+
+yobuild moves to current yoagent (0.28.4, from its repository until its
+next release). The DSH base is unchanged.
+
+- **Prices.** yoagent bundles no prices since 0.28. yobuild now carries
+  its own table (every model yoagent has a preset for, and DeepSeek's and
+  Meta's), which a manifest's `budget_usd` is checked against, offline.
+  `yobuild run` with a real model also fetches the live table from
+  models.dev (through a cache under `~/.yobuild/cache`, at most once a
+  day) and bills a model at its rate there when it lists it. When that
+  cannot be fetched, the run says so and is priced from yobuild's own
+  table. Your own `YOAGENT_PRICES` file still wins over both.
+- **Models:** Claude Fable 5.2 and Gemini 4 Carbon, Neon and Hydrogen
+  have presets (their real limits) and a price. `anthropic/claude-opus-4-5`,
+  `-4-6` and `-4-7` are priced too, and get their real limits from
+  yoagent's own data. A model is noted as having guessed limits only when
+  yoagent knows none for it; an online run may take them from the live
+  table.
+- **`search` reads its pattern as a regular expression on every
+  machine** (yoagent 0.28.2): a literal `(` needs a backslash where
+  `grep` took it as written before. Two gallery reply files were changed
+  for it.
+
 ## 0.3.2 — 2026-11-04
 
 What yo (a host that publishes yobuild agents as apps) reads; design §18.

@@ -20,6 +20,7 @@ categories = ["command-line-utilities", "development-tools"]
 # docs, the scripts or any `node_modules`.
 include = [
     "/src/**/*.rs",
+    "/src/prices.json",
     "/frontend/web/index.html",
     "/frontend/web/app.js",
     "/frontend/web/lib.js",
@@ -53,22 +54,22 @@ pkg-fmt = "tgz"
 async-trait = "0.1"
 # DshHome: a private, per-process home for DSH's own services.
 tempfile = "3"
-# Floors: 0.26.6 (MCP over HTTP: `with_authorization`, a 401's challenge,
-# for stage 4's sign-in); 0.26.4 (the presets the skill's `manifest.md`
-# names); 0.25.10 (DeepSeek priced; an MCP tool prefix applied; every text
-# block of a tool result sent to the model; `ModelConfig::preset`/`generic`;
-# steering a cancelled run took kept in the history); 0.12 (rutis 0.20.0;
-# since 0.11, rutis 0.19:
-# runtimes started by rutis-host's `SpawnPlugin`, rows resolved by
-# rutis-loader's `SessionResolver` as `<runtime>:<name>`; hook timings;
-# which plugin offered a tool, by its row; pi's `nestedCalls`), whose
-# adapters `scripts/copy-adapters.sh` copies (and whose `adapters()` names
-# the crate's own files, read in place: `dsh/host-services.json`). rutis
-# 0.20.0 throughout: the runtimes (`frontend/plugins`, the adapters', a
-# gallery agent's plugins) must match, as only neighbouring rutis
-# releases talk to each other.
-yoagent = "0.26.6"
-yoagent-rutis = { version = "0.12", features = ["node", "loader", "probe", "embedded-adapters"] }
+# yoagent from its repository, at one commit, until its next release
+# (0.28.4 on crates.io lacks `yoagent::http` and `yoagent::process_group`,
+# which yoagent-plugins needs): `[patch.crates-io]` below gives
+# yoagent-rutis the same one. Not publishable as it is: a release of
+# yobuild waits for yoagent's.
+# yoagent-rutis 0.14 (rutis 0.20.0; no code change since 0.12): runtimes
+# started by rutis-host's `SpawnPlugin`, rows resolved by rutis-loader's
+# `SessionResolver` as `<runtime>:<name>`; hook timings; which plugin
+# offered a tool, by its row; pi's `nestedCalls`. Its adapters are copied
+# by `scripts/copy-adapters.sh` (and its `adapters()` names the crate's own
+# files, read in place: `dsh/host-services.json`). rutis 0.20.0
+# throughout: the runtimes (`frontend/plugins`, the adapters', a gallery
+# agent's plugins) must match, as only neighbouring rutis releases talk to
+# each other.
+yoagent = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }
+yoagent-rutis = { version = "0.14", features = ["node", "loader", "probe", "embedded-adapters"] }
 rutis = "0.20.0"
 rutis-bridge = { version = "0.20.0", default-features = false }
 rutis-host = "0.20.0"
@@ -109,3 +110,8 @@ libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal"] }
 tokio-tungstenite = "0.28"
 tempfile = "3"
+
+# Until yoagent is released with `yoagent::http` and `yoagent::process_group`:
+# yoagent-rutis (crates.io) must build against the same yoagent as yobuild.
+[patch.crates-io]
+yoagent = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }

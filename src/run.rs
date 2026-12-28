@@ -37,7 +37,7 @@ use rutis::Ctx;
 use yoagent::context::ExecutionLimits;
 use yoagent::extension::Budget;
 use yoagent::mcp::{HttpTransport, McpClient, McpToolAdapter};
-use yoagent::provider::{prices, ModelConfig};
+use yoagent::provider::ModelConfig;
 use yoagent::tools::{
     BashTool, EditFileTool, ListFilesTool, ReadFileTool, SearchTool, WriteFileTool,
 };
@@ -278,7 +278,7 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     };
     // The sandbox first, raced against Ctrl+C: its trial may take a while.
     let sandbox = stops.until(sandbox_of(&options.manifest, &cwd)).await?;
-    let checked = check(&options, &cwd, sandbox)?;
+    let checked = stops.until(check(&options, &cwd, sandbox)).await?;
     // Where the session saves, and the one it resumes (design §15).
     let opened = crate::sessions::open(
         &options.manifest,
@@ -1250,7 +1250,7 @@ fn serving(options: &Options) -> Result<(), BoxError> {
     Ok(())
 }
 
-fn check(
+async fn check(
     options: &Options,
     cwd: &Path,
     sandbox: Option<Arc<crate::sandbox::Sandbox>>,
@@ -1295,7 +1295,38 @@ fn check(
             }
         },
     };
-    prices::enable_bundled();
+    let prompt = Prompt::read(manifest)?;
+    let Prepared {
+        installed,
+        plan,
+        servers,
+        sources,
+        notes: more,
+    } = prepare(
+        manifest,
+        &options.layout,
+        options.home.as_deref(),
+        options.locked,
+        cwd,
+        sandbox,
+    )?;
+    notes.extend(more);
+    // The prices this run is billed at, installed before the model is
+    // configured and after everything above could refuse the run: for a
+    // real model (its key is there), the live table over yobuild's own.
+    if provider.is_none() {
+        let home = match &options.home {
+            Some(home) => Some(home.clone()),
+            None => install::home().ok(),
+        };
+        let cache = home.as_deref().map(crate::prices::cache_in);
+        notes.extend(crate::prices::install(model, cache.as_deref()).await);
+        // The live table may state limits yoagent has none for: the note
+        // is of the model as it is configured now.
+        let mine = format!("{LIMITS_NOTE}{}/{}: ", model.provider(), model.id());
+        notes.retain(|n| !n.starts_with(&mine));
+        notes.extend(limits_note(model));
+    }
     let config = match provider {
         Some(_) => ModelConfig::mock(),
         None => model.config(),
@@ -1331,22 +1362,6 @@ fn check(
             }
         }
     }
-    let prompt = Prompt::read(manifest)?;
-    let Prepared {
-        installed,
-        plan,
-        servers,
-        sources,
-        notes: more,
-    } = prepare(
-        manifest,
-        &options.layout,
-        options.home.as_deref(),
-        options.locked,
-        cwd,
-        sandbox,
-    )?;
-    notes.extend(more);
     let cost = config.cost.clone();
     Ok(Checked {
         key,
@@ -1545,6 +1560,27 @@ async fn start(
     })
 }
 
+/// How the limits note begins (`run` says it again once prices, which may
+/// carry limits, are installed).
+const LIMITS_NOTE: &str = "model ";
+
+/// A model yoagent knows no limits for: its limits are guesses (a window
+/// too small cuts the conversation early; too large, a request fails).
+fn limits_note(model: &crate::manifest::Model) -> Option<String> {
+    if model.limits_known() {
+        return None;
+    }
+    let config = model.config();
+    Some(format!(
+        "{LIMITS_NOTE}{}/{}: yoagent knows no limits for it, so its context window ({} tokens) and output limit ({}) are the `{}` provider's defaults, not necessarily the model's",
+        model.provider(),
+        model.id(),
+        config.context_window,
+        config.max_tokens,
+        model.provider()
+    ))
+}
+
 /// What `run` and `check` both do before anything starts: the pinned
 /// packages installed, the plugins planned, each MCP server's launch.
 struct Prepared {
@@ -1587,20 +1623,7 @@ fn prepare(
                 .into(),
         );
     }
-    // A model yoagent has no preset for: its limits are guesses (a window
-    // too small cuts the conversation early; too large, a request fails).
-    let model = &manifest.agent.model;
-    if !model.limits_known() {
-        let config = model.config();
-        notes.push(format!(
-            "model {}/{}: yoagent has no preset for it, so its context window ({} tokens) and output limit ({}) are the `{}` provider's defaults, not necessarily the model's",
-            model.provider(),
-            model.id(),
-            config.context_window,
-            config.max_tokens,
-            model.provider()
-        ));
-    }
+    notes.extend(limits_note(&manifest.agent.model));
     let installed = install::install(manifest, &layout.adapters, home, locked)?;
     let plan = plugins::plan(manifest, layout, &installed, cwd, &lookup, sandbox.clone())?;
     let withheld = withheld(manifest);

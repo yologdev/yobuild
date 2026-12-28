@@ -430,6 +430,12 @@ async fn events(
             let status = api.status(&id).unwrap_or_default();
             let done = status["done"].as_bool().unwrap_or(true);
             if done {
+                // A task is done once the run log's observer read its
+                // `runEnd`, which the session may still be handing to its
+                // other frontends, this one among them: one message goes to
+                // them all under one lock, which `frontends` takes — so
+                // what is read after it holds that `runEnd`.
+                let _ = session.frontends();
                 while let Ok(message) = watching.messages.try_recv() {
                     hold(&mut held, message);
                 }
