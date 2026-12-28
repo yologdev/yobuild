@@ -18,6 +18,8 @@ pub mod host;
 pub mod protocol;
 pub mod services;
 pub mod session;
+pub mod terminal;
+pub mod ui_plugins;
 pub mod web;
 
 pub use protocol::{

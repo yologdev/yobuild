@@ -1,16 +1,11 @@
-// EXPERIMENTAL. A UI plugin for the handoff agent: draws the plan the pi
+// A UI plugin for the handoff agent: draws the plan the pi
 // extension @juicesharp/rpiv-todo keeps (its `todo` tool returns the whole
 // task list in `details.tasks`) as a checklist under each `todo` call, so
 // the owner sees where the work stands from any browser.
+//
+// The browser side: plain DOM, no dependencies; runs in the page, served
+// by yobuild as `/ui-plugins/todo-plan.js` (`src/frontend/ui_plugins.rs`).
 
-import { definePlugin } from '@arcships/rutis'
-
-interface Frontend {
-  addUiPlugin(info: { name: string; tools: string[]; panel: boolean }, module: string): () => void
-}
-
-// The browser side. Plain DOM, no dependencies; runs in the page.
-const MODULE = String.raw`
 const MARK = { completed: '✓', in_progress: '▸', pending: '○' }
 
 export function renderTool({ result, isError }, element) {
@@ -34,12 +29,3 @@ export function renderTool({ result, isError }, element) {
   }
   element.append(head, list)
 }
-`
-
-export default definePlugin({
-  inject: ['frontend'],
-  apply(ctx) {
-    const frontend = ctx.use<Frontend>('frontend')
-    ctx.effect(frontend.addUiPlugin({ name: 'todo-plan', tools: ['todo'], panel: false }, MODULE))
-  },
-})

@@ -1,17 +1,10 @@
-// EXPERIMENTAL. A sample UI plugin: a rutis plugin that offers the browser
-// frontend a component. It renders web-search tool results (DSH's
-// `advanced_search` and friends) as a list of links, and adds a side panel
-// with quick prompts. The component is an ES module the browser loads from
-// /ui-plugins/search-links.js.
+// A UI plugin: a component for the browser frontend. It renders web-search
+// tool results (DSH's `advanced_search` and friends) as a list of links,
+// and adds a side panel with quick prompts.
+//
+// The browser side: plain DOM, no dependencies; runs in the page, served
+// by yobuild as `/ui-plugins/search-links.js` (`src/frontend/ui_plugins.rs`).
 
-import { definePlugin } from '@arcships/rutis'
-
-interface Frontend {
-  addUiPlugin(info: { name: string; tools: string[]; panel: boolean }, module: string): () => void
-}
-
-// The browser side. Plain DOM, no dependencies; runs in the page.
-const MODULE = String.raw`
 const urlPattern = /https?:\/\/[^\s"'<>)\]]+/g
 
 function textOf(result) {
@@ -58,17 +51,3 @@ export function mountPanel(element, { send }) {
     element.append(button)
   }
 }
-`
-
-export default definePlugin({
-  inject: ['frontend'],
-  apply(ctx) {
-    const frontend = ctx.use<Frontend>('frontend')
-    ctx.effect(
-      frontend.addUiPlugin(
-        { name: 'search-links', tools: ['advanced_search', 'platform_search', 'web_search'], panel: true },
-        MODULE,
-      ),
-    )
-  },
-})

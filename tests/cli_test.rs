@@ -1362,7 +1362,7 @@ fn check_passes_the_example_agents_and_gives_the_matrixs_verdict() {
     for line in [
         "plugin rpiv-todo  pi @juicesharp/rpiv-todo@2.12.0  ok\n  tools: todo (allowed)\n",
         "plugin dsh-free-search  dsh dsh-free-search@0.8.1  ok\n",
-        "  handlers: none (it offers no tool)\n",
+        "plugin todo-plan  ui yobuild:todo-plan  ok\n  draws on the page (built in: nothing is started for it)\n",
         "agent handoff: ok\n",
         "ask_owner (allowed)",
         "read_file (free)",
@@ -1396,7 +1396,7 @@ fn check_passes_the_example_agents_and_gives_the_matrixs_verdict() {
     // yobuild's own plugins said by their names, not where their files are.
     for line in [
         "plugin confirm-dangerous  pi yobuild:confirm-dangerous",
-        "plugin search-links  rutis yobuild:search-links",
+        "plugin search-links  ui yobuild:search-links",
     ] {
         assert!(out.contains(line), "{line:?} in\n{out}");
     }

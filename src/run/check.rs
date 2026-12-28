@@ -163,6 +163,8 @@ pub enum Ecosystem {
     Rutis,
     /// A yoagent plugin: a process of its own (`plugin = "./file"`).
     Plugin,
+    /// One of yobuild's own UI plugins: a module the page loads.
+    Ui,
     /// An MCP server over stdio.
     Stdio,
     /// An MCP server over HTTP.
@@ -176,6 +178,7 @@ impl Ecosystem {
             Ecosystem::Dsh => "dsh",
             Ecosystem::Rutis => "rutis",
             Ecosystem::Plugin => "plugin",
+            Ecosystem::Ui => "ui",
             Ecosystem::Stdio => "stdio",
             Ecosystem::Http => "http",
         }
@@ -614,7 +617,9 @@ impl Report {
             for problem in &entry.problems {
                 said(&mut out, problem);
             }
-            if !entry.tools.is_empty() {
+            if entry.ecosystem == Ecosystem::Ui {
+                out.push_str("  draws on the page (built in: nothing is started for it)\n");
+            } else if !entry.tools.is_empty() {
                 out.push_str(&format!("  tools: {}\n", tools(&entry.tools)));
             } else if entry.handlers.is_none() && entry.problems.is_empty() && entry.checked_alone {
                 out.push_str("  tools: none\n");
@@ -985,6 +990,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             PluginKind::Dsh(source) => (Ecosystem::Dsh, source_text(source)),
             PluginKind::Rutis { path, .. } => (Ecosystem::Rutis, path.display().to_string()),
             PluginKind::Process { path } => (Ecosystem::Plugin, path.display().to_string()),
+            PluginKind::Ui(name) => (Ecosystem::Ui, format!("yobuild:{name}")),
         };
         // A built-in by its name, not where its file is.
         let source = match &plugin.builtin {
@@ -1013,7 +1019,8 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 .find(|e| e.name() == plugin.name)
                 .map(|e| e.environment())
                 .unwrap_or_default(),
-            confined: plan.sandbox.is_some(),
+            // (A UI plugin runs only in the page: nothing to confine.)
+            confined: plan.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         };
         // With `[sandbox]` nothing runs outside it: the pi and DSH probes
@@ -1136,6 +1143,8 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                     }
                 }
             }
+            // Built in, and nothing of it starts: nothing to probe.
+            PluginKind::Ui(_) => Vec::new(),
             PluginKind::Process { .. } => {
                 let home = home.as_deref();
                 match process_alone(&manifest, plugin, &session, &cwd, &plan, home).await {
@@ -1361,6 +1370,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
                 path.display().to_string(),
                 Some(path.clone()),
             ),
+            PluginKind::Ui(name) => (Ecosystem::Ui, format!("yobuild:{name}"), None),
         };
         let source = match &plugin.builtin {
             Some(name) => format!("yobuild:{name}"),
@@ -1397,7 +1407,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
             install_scripts: Vec::new(),
             grants: plugin.grants.said(),
             environment: environment(&plugin.name),
-            confined: manifest.sandbox.is_some(),
+            confined: manifest.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         });
     }
@@ -1454,7 +1464,7 @@ pub fn check_static(manifest: &Manifest) -> Result<Report, BoxError> {
     };
     let pins = manifest.plugins.iter().any(|p| match &p.kind {
         PluginKind::Pi(s) | PluginKind::Dsh(s) => matches!(s, Source::Package(_)),
-        PluginKind::Rutis { .. } | PluginKind::Process { .. } => false,
+        PluginKind::Rutis { .. } | PluginKind::Process { .. } | PluginKind::Ui(_) => false,
     }) || manifest.mcp.iter().any(|m| {
         matches!(
             &m.transport,
@@ -1512,6 +1522,7 @@ fn entry_code(entry: super::Starts<'_>, installed: &install::Installed) -> Resul
             PluginKind::Pi(source) => package(Set::Pi, source),
             PluginKind::Dsh(source) => package(Set::Dsh, source),
             PluginKind::Rutis { path, .. } | PluginKind::Process { path } => Ok(path.clone()),
+            PluginKind::Ui(_) => Err("a UI plugin starts nothing here".into()),
         },
         super::Starts::Server(server) => match &server.transport {
             Transport::Stdio { source, .. } => package(Set::Mcp, source),
@@ -1955,7 +1966,7 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
             processes,
             ..
         } = match start(
-            &root, manifest, plan, layout, session, false, cwd, None, false, context.home,
+            &root, manifest, plan, layout, session, cwd, None, false, context.home,
         )
         .await
         {

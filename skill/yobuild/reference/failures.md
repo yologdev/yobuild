@@ -60,7 +60,7 @@ the run reads `[Extension failed: <name>] <reason>`.
 | `the run ended unexpectedly: the agent task failed` <!-- hint: task-failed --> | `Error` | the agent loop failed (an Error Notice `The agent's run failed unexpectedly …` comes with it) | the log; restart |
 | `input rejected: the plugin host is not running (…)` <!-- hint: host-down --> | `Rejected` | the plugin host shut down | restart |
 | `stopped with Ctrl+C` | `Aborted` | the person stopped it | nothing |
-| `the terminal UI stopped: …` <!-- hint: terminal-ui --> | exit 1 | the terminal UI's runtime died | the log, named on the next line (`yobuild: log in …`) |
+| `the terminal UI stopped: …` <!-- hint: terminal-ui --> | exit 1 | the terminal UI's process ended | what it printed as it ended is on the screen, above that line; start the agent again |
 
 A scripted run (`--scripted`) that uses up its replies does not fail: the
 model answers `(no more mock responses)` and, without `report`, the run

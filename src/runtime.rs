@@ -46,14 +46,6 @@ const UI_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../frontend/plugins/terminal-ui.ts"),
     ),
     (
-        "plugins/search-links.ts",
-        include_bytes!("../frontend/plugins/search-links.ts"),
-    ),
-    (
-        "plugins/todo-plan.ts",
-        include_bytes!("../frontend/plugins/todo-plan.ts"),
-    ),
-    (
         "plugins/pi-extensions/confirm-dangerous.ts",
         include_bytes!("../frontend/plugins/pi-extensions/confirm-dangerous.ts"),
     ),

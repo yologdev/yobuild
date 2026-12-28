@@ -163,7 +163,9 @@ price`").
   yobuild's runtimes use (0.20.0; `check` names it when it is missing),
   and `@arcships/rutis` (the SDK) at the same version (`parts.md`).
   Or one of yobuild's own, `rutis = "yobuild:todo-plan"` or
-  `"yobuild:search-links"` (`parts.md`): no `runtime` needed (Node).
+  `"yobuild:search-links"` (`parts.md`): modules the page loads, built
+  in — nothing is installed or started for them, and they take no
+  `allow`, `policy`, `grants` or `config`.
 - `plugin = "<path>"` (`./`, `../` or `/`): a yoagent plugin — a local
   program that runs as a process of its own and speaks the plugin
   protocol on its standard input and output (`parts.md`, "A plugin of

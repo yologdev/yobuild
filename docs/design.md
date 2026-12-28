@@ -6500,9 +6500,7 @@ existing test passing:
   price"). Done.
 - **B.** A new kind of `[[plugin]]`, `plugin = "./file"` (below). Done:
   additive, the rutis path untouched.
-- **C.** The frontend off rutis: the terminal UI a plain child process on
-  the frontend protocol, `yobuild:todo-plan` and `yobuild:search-links`
-  as what they are, a browser module each.
+- **C.** The frontend off rutis (below). Done.
 - **D.** pi packages as a build step: the pi adapter runs inside
   yobuild's builder as a shim, one process per pi plugin, the lock
   recording the package's and the builder's hash.
@@ -6568,4 +6566,27 @@ Not there yet, asked of yoagent-plugins: the process id of a plugin
 lines and in its denials (both carry the name the plugin gives itself;
 its log lines are not yet read into notices), the SDK files exposed by the crate, a host call outside a request
 in the SDKs (an idle plugin cannot wake the agent), tool progress.
+
+### The frontend without rutis (step C)
+
+- **The terminal UI is a program**, `frontend/plugins/terminal-ui.ts`,
+  that yobuild starts in its own terminal and process group (it reads
+  the keyboard). It joins the session the way the page does: yobuild
+  serves the frontend's WebSocket on this machine, on a port of its own,
+  and hands the program the address with its token on a pipe only that
+  program inherits (descriptor 3) — not in its environment, which every
+  process of the same user can read, a plugin or MCP server among them:
+  whoever has the address can answer the gate's questions. One protocol, one implementation of it, no
+  plugin host under the UI. It gets the kept environment and pi-tui's
+  settings, and is not in the sandbox, as before. It leaves when the
+  session tells it `closed`; yobuild waits for that before it writes its
+  last lines, so the terminal is given back first. A terminal UI that
+  ends on its own ends the session with an error, as before.
+- **`yobuild:todo-plan` and `yobuild:search-links` are browser
+  modules**, built into the binary and offered to the page as the
+  session starts. A manifest names them as it did (`rutis =
+  "yobuild:todo-plan"`): the key is kept so no blueprint changes. Nothing
+  runs for them outside the page — no runtime, no Node — so `check` lists
+  them as `ui`, and `policy`, `allow`, `grants` and `config` on one are
+  refused (they had no meaning there before either).
 

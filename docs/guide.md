@@ -189,7 +189,8 @@ web = true
   yoagent_plugin import Plugin` (Python) find the SDK yobuild ships. It
   can offer tools and judge or change the run through hooks; what it may
   ask of yobuild is what its `grants` name.
-- **yobuild's own plugins** are named, not given a path:
+- **yobuild's own plugins** are named, not given a path (the first two
+  only draw on the page: nothing is installed or started for them):
   - `rutis = "yobuild:todo-plan"` draws a plan on the page;
   - `rutis = "yobuild:search-links"` turns search results into links;
   - `pi = "yobuild:confirm-dangerous"` is a pi approval policy.

@@ -1416,7 +1416,7 @@ async fn a_built_in_plugin_without_its_file_is_refused_first() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("agent.toml"),
-        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\nrutis = \"yobuild:todo-plan\"\n",
+        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\npi = \"yobuild:confirm-dangerous\"\n",
     )
     .unwrap();
     let manifest = Manifest::load(dir.path().join("agent.toml")).unwrap();
@@ -1428,8 +1428,11 @@ async fn a_built_in_plugin_without_its_file_is_refused_first() {
     assert_eq!(
         e,
         format!(
-            "`yobuild:todo-plan`: yobuild's own file is not there ({})",
-            empty.path().join("plugins/todo-plan.ts").display()
+            "`yobuild:confirm-dangerous`: yobuild's own file is not there ({})",
+            empty
+                .path()
+                .join("plugins/pi-extensions/confirm-dangerous.ts")
+                .display()
         )
     );
 }
