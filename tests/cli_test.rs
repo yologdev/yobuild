@@ -440,7 +440,19 @@ mod web {
             web: &[&str],
             late: Duration,
         ) -> Page {
+            Self::start_with(dir, args, web, late, &[]).await
+        }
+
+        /// The same, with `env` set too.
+        pub async fn start_with(
+            dir: &std::path::Path,
+            args: &[&str],
+            web: &[&str],
+            late: Duration,
+            env: &[(&str, &str)],
+        ) -> Page {
             let mut child = super::bin()
+                .envs(env.iter().copied())
                 .env("OPENAI_API_KEY", "not-a-real-key")
                 .args(args)
                 .args(web)
@@ -587,6 +599,108 @@ async fn the_web_page_exits_by_how_the_last_run_ended() {
         stderr.contains("yobuild: the last run ended Aborted: stopped with Ctrl+C"),
         "{stderr}"
     );
+}
+
+/// A DSH plugin's dialogs through the DSH plugins' process: an approval
+/// its own policy asks reaches the page — yes runs the tool, no does not —
+/// and a run stopped while one is open withdraws it, the tool never run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dsh_plugins_approval_reaches_the_page_and_a_stop_withdraws_it() {
+    if !installed_dsh() {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/dsh/fixture-tools.ts");
+    let manifest = format!(
+        "[[plugin]]\ndsh = \"{}\"\nallow = [\"fixture_guarded\"]\n",
+        fixture.display()
+    );
+    let call = r#"{ "tools": [{ "name": "fixture_guarded", "arguments": {} }] }"#;
+    let open = |dir: &Path| {
+        let dir = dir.to_owned();
+        async move {
+            web::Page::start_with(
+                &dir,
+                &["run", "agent.toml", "--scripted", "script.json"],
+                &["--web", "127.0.0.1:0", "go"],
+                std::time::Duration::ZERO,
+                &[("YOBUILD_RUNTIMES", "checkout")],
+            )
+            .await
+        }
+    };
+    let dir = project(
+        &manifest,
+        &format!(r#"[{call}, {call}, {{ "text": "done" }}]"#),
+    );
+    let mut page = open(dir.path()).await;
+    let mut answers = [true, false].into_iter();
+    let (mut asked, mut ran) = (Vec::new(), Vec::new());
+    loop {
+        let m = page.next().await;
+        match m["type"].as_str() {
+            Some("uiRequest") => {
+                asked.push(m["request"].clone());
+                let value = answers.next().expect("two approvals");
+                page.send(
+                    serde_json::json!({ "type": "uiResponse", "id": m["id"], "value": value }),
+                )
+                .await;
+            }
+            Some("event") if m["event"]["type"] == "toolExecutionEnd" => ran.push((
+                m["event"]["isError"] == true,
+                m["event"]["result"].to_string(),
+            )),
+            Some("runEnd") => break,
+            _ => {}
+        }
+    }
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked[0]["title"]
+            .as_str()
+            .is_some_and(|t| t.contains("fixture_guarded"))
+            && asked[0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("needs a yes")),
+        "{asked:?}"
+    );
+    assert!(!ran[0].0 && ran[0].1.contains("guarded ran"), "{ran:?}");
+    assert!(ran[1].0 && ran[1].1.contains("was not approved"), "{ran:?}");
+    let (code, stderr) = page.interrupt();
+    assert_eq!(code, Some(0), "{stderr}");
+
+    // Stopped while the approval is open.
+    let dir = project(&manifest, &format!(r#"[{call}, {{ "text": "never" }}]"#));
+    let mut page = open(dir.path()).await;
+    let (mut asked, mut withdrawn, mut ran) = (None, false, false);
+    let outcome = loop {
+        let m = page.next().await;
+        match m["type"].as_str() {
+            Some("uiRequest") => {
+                asked = Some(m["id"].clone());
+                page.send(serde_json::json!({ "type": "abort" })).await;
+            }
+            Some("uiResolved") => {
+                assert_eq!(Some(&m["id"]), asked.as_ref(), "{m}");
+                assert_eq!(m["reason"], "withdrawn", "{m}");
+                withdrawn = true;
+            }
+            Some("event") if m["event"]["type"] == "toolExecutionEnd" => {
+                ran |= m["event"]["result"].to_string().contains("guarded ran")
+            }
+            Some("runEnd") => break m["outcome"].clone(),
+            _ => {}
+        }
+    };
+    assert!(asked.is_some(), "the approval was asked");
+    assert_eq!(outcome, "aborted");
+    assert!(!ran, "the tool never ran");
+    if !withdrawn {
+        let m = page.until("uiResolved").await;
+        assert_eq!(m["reason"], "withdrawn", "{m}");
+    }
+    let (code, stderr) = page.interrupt();
+    assert_eq!(code, Some(1), "{stderr}");
 }
 
 #[test]
@@ -1388,7 +1502,7 @@ fn check_passes_the_example_agents_and_gives_the_matrixs_verdict() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(
         out.contains(
-            "not probed alone: the probe's DSH base loads @deepseek-ai/dsh-user-questions itself"
+            "not checked alone: it waits for a service another DSH plugin may provide (DSH plugins wait for services nobody provides: userQuestions"
         ) && out.contains("ask_user_question (runs)")
             && out.contains("agent coding: ok"),
         "{out}"
@@ -1496,8 +1610,8 @@ fn check_says_what_run_would_refuse() {
         ) && out.contains("agent a: not started together: an entry has a problem\n"),
         "{out}"
     );
-    // A DSH plugin needing DSH's host services: fine alone (the probe gives
-    // them), refused together without `[dsh] host_services`.
+    // A DSH plugin needing DSH's host services: refused alone, as `run`
+    // would refuse it, without `[dsh] host_services`.
     let needs = format!(
         "[[plugin]]\ndsh = \"{}\"\nallow = [\"fixture_services\", \"fixture_typo\"]\n",
         adapters.join("dsh/fixture-needs-services.ts").display()
@@ -1508,12 +1622,13 @@ fn check_says_what_run_would_refuse() {
     // As JSON: the problem and its fix.
     let report: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["version"], 7);
-    assert_eq!(report["agent"]["together"], "refused");
-    let problem = &report["agent"]["problems"][0];
+    assert_eq!(report["agent"]["together"], "skipped");
+    let problem = &report["entries"][0]["problems"][0];
     assert!(
-        problem["message"].as_str().unwrap().starts_with(
-            "`run` would refuse it at start: DSH plugins wait for services nobody provides: "
-        ),
+        problem["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("DSH plugins wait for services nobody provides: "),
         "{out}"
     );
     assert_eq!(
@@ -1524,8 +1639,7 @@ fn check_says_what_run_would_refuse() {
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("plugin fixture-needs-services  dsh ")
-            && out.contains("  ok\n  tools: fixture_services (allowed)\n")
-            && out.contains("  problem: `run` would refuse it at start: DSH plugins wait for services nobody provides: "),
+            && out.contains("  problem: DSH plugins wait for services nobody provides: "),
         "{out}"
     );
     // With them: started, and the typo in its `allow` a note (as JSON).
@@ -2712,7 +2826,6 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     // `check`'s pi and DSH probes alone: what `run` leaves out set empty
     // instead (yoagent-rutis builds their launch and can only add), the
     // kept set as it is.
-    let blank = r#"["","","","unset","","C"]"#;
     // The server's own `env` hands it `OPENAI_API_KEY`.
     let handed = r#"["unset","sk-o","unset","unset","unset","C"]"#;
     // Each file's lines, the file removed for the next command.
@@ -2762,9 +2875,8 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     };
     let check = || check_with(&[]);
     let (report, stderr) = check();
-    // (A pi plugin is started alone as `run` starts it; the DSH probe
-    // alone gets them empty.)
-    assert_eq!(lines("dsh", &stderr), [blank, gone]);
+    // (Each is started alone as `run` starts it.)
+    assert_eq!(lines("dsh", &stderr), [gone, gone]);
     assert_eq!(lines("pi", &stderr), [gone, gone]);
     assert_eq!(lines("rutis", &stderr), [gone, gone]);
     // A server is started once, to list its tools.
@@ -2790,9 +2902,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         let keys: Vec<String> = keys.iter().map(|k| format!("`{k}`")).collect();
         format!("it has {} taken out of its environment", keys.join(", "))
     };
-    // A DSH plugin's probe alone gets them empty, which its note adds (a
-    // pi plugin is started alone as `run` starts it).
-    let probed = |note: String| format!("{note}; its probe alone gets them empty");
+    let probed = |note: String| note;
     let all = taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ACME_KEY"]);
     // A shell script: no code of its own to scan, said.
     assert_eq!(
@@ -2826,12 +2936,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         "{report}"
     );
     assert_eq!(said.len(), 1, "{report}");
-    assert!(
-        said[0].as_str().unwrap().ends_with(&format!(
-            "{withheld} (`check`'s DSH plugins probed alone get what is left out set empty instead)"
-        )),
-        "{report}"
-    );
+    assert!(said[0].as_str().unwrap().ends_with(withheld), "{report}");
     // Its names: the credentials and the unrelated one, not the kept set.
     let left_out = report["agent"]["leftOut"].as_array().unwrap();
     for name in [
@@ -2879,10 +2984,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     let (report, stderr) = check();
     // (Alone as `run` starts it: what is left out is unset.)
     assert_eq!(lines("pi", &stderr), [pi_keeps, pi_keeps]);
-    assert_eq!(
-        lines("dsh", &stderr),
-        [r#"["","sk-o","","unset","","C"]"#, dsh_keeps]
-    );
+    assert_eq!(lines("dsh", &stderr), [dsh_keeps, dsh_keeps]);
     assert_eq!(lines("rutis", &stderr), [rutis_keeps, rutis_keeps]);
     lines("mcp", &stderr);
     // Noted as handed over; no "probed without the DSH host".

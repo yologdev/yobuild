@@ -125,9 +125,9 @@ my-agent/
    the load on the page (scripted.md, "A reply file that loads a server or
    package"), and the commands you write down for the person (the
    manifest's header, the README) run those reply files without `--once`.
-   - A DSH plugin with `grants` gets the note "probed without the DSH
-     host: its grants are not exercised alone": `check` alone proves it
-     loads, not that its granted tools work — the scripted run does.
+   - A DSH plugin with `grants` is checked with them (`check` starts it
+     as `run` does): that proves it loads and offers its tools, not that
+     its granted tools work — the scripted run does.
    - Allow only tools that read, plan, or make something new that changes
      none of the person's files; a tool that runs code (`univer_execute`)
      or can overwrite (`univer_export`) keeps asking, and the prompt asks

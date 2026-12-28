@@ -24,23 +24,12 @@ use super::{
     Prepared, Prompt, Started,
 };
 use crate::builtins::{AskOwner, FindPlugin, Sources, JUDGED_TOOLS, READ_ONLY_TOOLS};
-use crate::frontend::host::{rows_from_file, PluginHost};
+use crate::frontend::host::PluginHost;
 use crate::frontend::{services, Session};
 use crate::install::Set;
 use crate::manifest::{Gate as GateMode, Manifest, PluginKind, Source, Transport};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
-
-/// The packages yoagent-rutis's DSH probe loads as its base besides the
-/// host services (`dsh_base_rows`): a plugin made of one of them is loaded
-/// twice when probed alone, which DSH refuses, so it is checked together
-/// only.
-const DSH_PROBE_BASE: [&str; 4] = [
-    "@deepseek-ai/dsh-web",
-    "@deepseek-ai/dsh-system-prompt",
-    "@deepseek-ai/dsh-tools",
-    "@deepseek-ai/dsh-user-questions",
-];
 
 /// How long a rutis plugin's handlers may take to appear once its row runs
 /// (a TypeScript row is active before its async `apply` ends), alone and
@@ -51,9 +40,6 @@ const STILL: Duration = Duration::from_millis(500);
 
 /// The report's shape, for whoever reads `--json`.
 const REPORT_VERSION: u32 = 7;
-
-/// A pi or DSH plugin's note with `[sandbox]`: not probed alone.
-const UNCONFINED_PROBE: &str = "not probed alone: with [sandbox] nothing runs outside it, and its probe alone would (yoagent-rutis starts it); checked with the agent together, confined";
 
 /// The run id `check` starts its one run with.
 const RUN: &str = "yobuild-check";
@@ -807,12 +793,6 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
     // (design §12, "Step 4"): one that needs a key fails at its first call,
     // which this says before then.
     let withheld = super::withheld(&manifest);
-    // Not with `[sandbox]`: nothing is probed alone then.
-    let probed = plan.sandbox.is_none()
-        && manifest
-            .plugins
-            .iter()
-            .any(|p| matches!(p.kind, PluginKind::Dsh(_)));
     // Each entry's, when they differ: a plugin whose `config` refers to one
     // still gets it there (beside "it is given"), and a DSH plugin's probe
     // alone gets them empty (a pi plugin is checked as `run` starts it).
@@ -831,9 +811,6 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 " (its `config` still gets {}, filled in at start)",
                 filled.join(", ")
             ));
-        }
-        if probed && plugin.is_some_and(|p| matches!(p.kind, PluginKind::Dsh(_))) {
-            note.push_str("; its probe alone gets them empty");
         }
         // Its code reading one is said here, not in a note of its own.
         let read: Vec<String> = lost
@@ -855,14 +832,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
     // count, its names in `leftOut`; a proxy setting holding a password.
     let vars = || std::env::vars_os().map(|(k, _)| k);
     let left_out = super::left_out(&manifest, vars(), cfg!(unix));
-    agent_notes.extend(
-        super::environment_note(&manifest, vars(), cfg!(unix)).map(|note| match probed {
-            true => format!(
-                "{note} (`check`'s DSH plugins probed alone get what is left out set empty instead)"
-            ),
-            false => note,
-        }),
-    );
+    agent_notes.extend(super::environment_note(&manifest, vars(), cfg!(unix)));
     agent_notes.extend(super::proxy_note(&manifest, std::env::vars_os()));
     if let Some(extend) = &manifest.extend {
         agent_notes.push(extend_note(extend));
@@ -918,33 +888,6 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             }
         }
     }
-    // The pi and DSH probes alone run as `run` runs plugins, but for the
-    // launch, which yoagent-rutis builds and can only add to: what `run`
-    // takes out of the plugin's runtime — the credentials, and on unix every
-    // name the kept set and its `env` grant leave out — set empty instead
-    // (the probe's own `DSH_HOME` and the like are set after these and win).
-    let probe_options = |plugin: &crate::manifest::Plugin| {
-        let passes =
-            |name: &std::ffi::OsStr| name.to_str().is_some_and(|n| plugin.grants.passes(n));
-        #[cfg(unix)]
-        let left_out = crate::frontend::host::not_inherited(
-            std::env::vars_os().map(|(k, _)| k),
-            |name| crate::environment::kept(name) || passes(name),
-            // rutis sets its own token after these when it hands over by
-            // loopback, so one here is this process's: set empty.
-            false,
-        );
-        #[cfg(not(unix))]
-        let left_out: Vec<std::ffi::OsString> = Vec::new();
-        withheld
-            .iter()
-            .map(std::ffi::OsString::from)
-            .filter(|name| !passes(name))
-            .chain(left_out)
-            .fold(yoagent_rutis::probe::ProbeOptions::default(), |o, name| {
-                o.env(name, "")
-            })
-    };
     // The DSH host's session log goes to the DSH home: the user's own when
     // they set one.
     agent_notes.extend(super::dsh_home_note(
@@ -958,16 +901,6 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
         Err(e) => {
             agent_notes.push(format!("install scripts unknown: {e}"));
             install::InstallScripts::default()
-        }
-    };
-    // The packages the DSH probe loads as its base, read as it reads them.
-    let dsh_probe_base = match plan.dsh_modules.is_empty() {
-        true => Vec::new(),
-        false => {
-            let mut base: Vec<String> = DSH_PROBE_BASE.iter().map(|s| s.to_string()).collect();
-            let rows = rows_from_file(&plan.dsh_dir.join("host-services.json"), "dsh")?;
-            base.extend(rows.iter().map(|row| row.name().to_owned()));
-            base
         }
     };
 
@@ -1007,6 +940,8 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
     let mut entries = Vec::new();
     // The plugin processes' tools, as they describe them.
     let mut process_schemas: Schemas = HashMap::new();
+    // What the DSH plugins' process offers with yobuild's own rows only.
+    let mut dsh_base: Option<(usize, Vec<String>)> = None;
     for plugin in &manifest.plugins {
         let (ecosystem, source) = match &plugin.kind {
             PluginKind::Pi(source) => (Ecosystem::Pi, source_text(source)),
@@ -1049,13 +984,6 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             confined: plan.sandbox.is_some() && ecosystem != Ecosystem::Ui,
             tier: Tier::of_plugin(plugin),
         };
-        // With `[sandbox]` nothing runs outside it: the DSH probe alone,
-        // which yoagent-rutis starts, cannot be confined.
-        let unconfined_probe = plan.sandbox.is_some() && matches!(plugin.kind, PluginKind::Dsh(_));
-        if unconfined_probe {
-            entry.checked_alone = false;
-            entry.notes.push(UNCONFINED_PROBE.into());
-        }
         let names = match &plugin.kind {
             PluginKind::Pi(source) => {
                 if let Source::Package(p) = source {
@@ -1064,7 +992,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 // A process of its own, as `run` starts it (the pi host):
                 // its tools are a run's, so one run's are asked for.
                 let home = home.as_deref();
-                match process_alone(&manifest, plugin, &session, &cwd, &plan, home).await {
+                match process_alone(&manifest, plugin, &session, &cwd, &plan, home, false).await {
                     Ok(alone) => {
                         process_schemas.extend(alone.schemas);
                         alone.tools
@@ -1079,51 +1007,44 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                 if let Source::Package(p) = source {
                     entry.install_scripts = scripts.of(Set::Dsh, p.name());
                 }
-                let ids = plugins::dsh_plugin_rows(&plan, &plugin.name);
-                // As `run` loads them: the row's config, `{}` by default.
-                let rows: Vec<serde_json::Value> = plan
-                    .rows
+                // In a process as `run` starts the DSH plugins': yobuild's
+                // own rows and this plugin's, granted and confined as there.
+                let others = manifest
+                    .plugins
                     .iter()
-                    .filter(|row| ids.iter().any(|id| id == row.id()))
-                    .map(|row| {
-                        serde_json::json!({ "id": row.id(), "name": row.name(), "config": row.config_json() })
-                    })
-                    .collect();
-                // A row the probe's base loads too: checked together only.
-                let in_base: Vec<&str> = rows
-                    .iter()
-                    .filter_map(|row| row["name"].as_str())
-                    .filter(|name| dsh_probe_base.iter().any(|b| b == name))
-                    .collect();
-                if unconfined_probe {
-                    Vec::new()
-                } else if in_base.is_empty() {
-                    let report = yoagent_rutis::probe::dsh_with(
-                        &layout.adapters,
-                        &plan.dsh_dir,
-                        &serde_json::Value::Array(rows),
-                        &[],
-                        None,
-                        &probe_options(plugin),
-                    )
-                    .await;
-                    entry.problems.extend(report.problem().map(Problem::new));
-                    entry.guidance_chars = Some(report.guidance_chars);
-                    // The probe's base has no DSH host: together has it.
-                    if !plugin.grants.hosts_nothing() {
-                        entry.notes.push(
-                            "probed without the DSH host: its grants are not exercised alone"
-                                .into(),
-                        );
+                    .any(|p| p.name != plugin.name && matches!(p.kind, PluginKind::Dsh(_)));
+                let home = home.as_deref();
+                match process_alone(&manifest, plugin, &session, &cwd, &plan, home, false).await {
+                    Ok(mut alone) => {
+                        // What its rows add to yobuild's own (the DSH
+                        // base's guidance, a tool of the DSH host's).
+                        if dsh_base.is_none() {
+                            dsh_base = Some(
+                                process_alone(&manifest, plugin, &session, &cwd, &plan, home, true)
+                                    .await
+                                    .map(|base| (base.guidance, base.tools))
+                                    .unwrap_or_default(),
+                            );
+                        }
+                        let (guidance, tools) = dsh_base.clone().unwrap_or_default();
+                        alone.tools.retain(|tool| !tools.contains(tool));
+                        entry.guidance_chars = Some(alone.guidance.saturating_sub(guidance));
+                        process_schemas.extend(alone.schemas);
+                        alone.tools
                     }
-                    report.tools
-                } else {
-                    entry.checked_alone = false;
-                    entry.notes.push(format!(
-                        "not probed alone: the probe's DSH base loads {} itself; checked with the agent together",
-                        in_base.join(", ")
-                    ));
-                    Vec::new()
+                    // Waiting for a service another DSH plugin may provide:
+                    // `run` loads them together.
+                    Err(e) if others && e.to_string().starts_with(super::DSH_WAIT_FOR) => {
+                        entry.checked_alone = false;
+                        entry.notes.push(format!(
+                            "not checked alone: it waits for a service another DSH plugin may provide ({e}); checked with the agent together"
+                        ));
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        entry.problems.push(Problem::new(e.to_string()));
+                        Vec::new()
+                    }
                 }
             }
             PluginKind::Rutis { .. } => {
@@ -1159,7 +1080,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
             PluginKind::Ui(_) => Vec::new(),
             PluginKind::Process { .. } | PluginKind::Hooks { .. } => {
                 let home = home.as_deref();
-                match process_alone(&manifest, plugin, &session, &cwd, &plan, home).await {
+                match process_alone(&manifest, plugin, &session, &cwd, &plan, home, false).await {
                     Ok(alone) => {
                         entry.handlers = Some(alone.hooks);
                         process_schemas.extend(alone.schemas);
@@ -1637,6 +1558,9 @@ async fn offered(bridge: &RutisBridge) -> Result<Vec<Offer>, BoxError> {
 
 /// One plugin process checked alone.
 struct ProcessAlone {
+    /// What it adds to a run's first request, in characters (a DSH
+    /// plugin's prompt guidance).
+    guidance: usize,
     hooks: Vec<String>,
     tools: Vec<String>,
     schemas: Schemas,
@@ -1651,6 +1575,9 @@ async fn process_alone(
     cwd: &Path,
     plan: &plugins::Plan,
     home: Option<&Path>,
+    // A DSH plugin's process with yobuild's own rows only: what its rows
+    // add is told from this.
+    base: bool,
 ) -> Result<ProcessAlone, BoxError> {
     let mut alone = manifest.clone();
     alone.plugins.retain(|p| p.name == plugin.name);
@@ -1666,6 +1593,29 @@ async fn process_alone(
         .builtins
         .ask_owner
         .then(|| AskOwner::new(session.clone()));
+    // A DSH plugin: yobuild's own rows and its own, in a process as `run`
+    // starts the DSH plugins' (kept while it runs: a private home is
+    // removed when dropped).
+    let is_dsh = matches!(plugin.kind, PluginKind::Dsh(_));
+    let dsh_home = match is_dsh {
+        true => super::dsh_home(plan)?,
+        false => None,
+    };
+    let dsh = match is_dsh {
+        true => {
+            let only = match base {
+                true => "",
+                false => plugin.name.as_str(),
+            };
+            super::dsh_start(plan, dsh_home.as_ref(), Some(only))?
+        }
+        false => None,
+    };
+    let dsh_refused = |waiting: &[(String, Vec<String>)]| super::dsh_refusal(waiting, plan, &alone);
+    let started_as = match is_dsh {
+        true => process::DSH,
+        false => plugin.name.as_str(),
+    };
     let processes = process::Processes::start(process::Starting {
         manifest: &alone,
         sandbox: plan.sandbox.as_deref(),
@@ -1680,13 +1630,16 @@ async fn process_alone(
             .collect::<Vec<_>>(),
         pi_adapter: &plan.pi_adapter,
         session,
+        dsh,
+        dsh_refused: &dsh_refused,
     })
     .await?;
     let started = processes
-        .get(&plugin.name)
+        .get(started_as)
         .ok_or_else(|| format!("plugin {}: it was not started", plugin.name))?;
     let info = started.info();
     let mut found = ProcessAlone {
+        guidance: 0,
         hooks: process::hooks_of(started)
             .into_iter()
             .map(str::to_owned)
@@ -1707,11 +1660,15 @@ async fn process_alone(
     // run starts): one run's. The hooks adapter says with its first run
     // what of its file it does not run.
     let offered = match plugin.kind {
-        PluginKind::Pi(_) | PluginKind::Hooks { .. } => process_offered(&processes).await,
-        _ => Ok(Vec::new()),
+        PluginKind::Pi(_) | PluginKind::Hooks { .. } | PluginKind::Dsh(_) => {
+            process_offered(&processes).await
+        }
+        _ => Ok((Vec::new(), 0)),
     };
     processes.close().await;
-    for tool in offered? {
+    let (offered, guidance) = offered?;
+    found.guidance = guidance;
+    for tool in offered {
         found.tools.push(tool.name.clone());
         found
             .schemas
@@ -1731,14 +1688,22 @@ struct ProcessOffer {
 /// The tools one run is offered by the plugin processes, in the manifest's
 /// order: each one's hooks called directly, as [`offered`] calls the
 /// bridge's (a run of its own, so `Offered` keeps them apart).
-async fn process_offered(processes: &process::Processes) -> Result<Vec<ProcessOffer>, BoxError> {
+async fn process_offered(
+    processes: &process::Processes,
+) -> Result<(Vec<ProcessOffer>, usize), BoxError> {
     let cancel = CancellationToken::new();
     let prompt = [Message::user("check")];
     let run = RunContext::new(RUN, &prompt, &cancel);
     let mut all = Vec::new();
+    // What they add to the run's first request, in characters.
+    let mut added = 0;
     for extension in processes.extensions() {
         let said = extension.name().to_owned();
-        let plugin = said.strip_prefix("plugin:").unwrap_or(&said).to_owned();
+        // (The DSH plugins' one process is labelled `dsh`.)
+        let plugin = match said.strip_prefix("plugin:") {
+            Some(name) => name.to_owned(),
+            None => process::DSH.to_owned(),
+        };
         let mut hooks = extension
             .start_run(&run)
             .await
@@ -1754,6 +1719,10 @@ async fn process_offered(processes: &process::Processes) -> Result<Vec<ProcessOf
         let turn = TurnContext::new("", &prompt, &[], RUN).with_run_prompts(&prompt);
         let stopped = match hooks.before_model(&turn).await {
             TurnDecision::Stop(why) | TurnDecision::Fail(why) => Some(why),
+            TurnDecision::Note(note) => {
+                added += note.chars().count();
+                None
+            }
             _ => None,
         };
         hooks
@@ -1763,7 +1732,7 @@ async fn process_offered(processes: &process::Processes) -> Result<Vec<ProcessOf
             return Err(format!("a run would stop at its first request ({said}): {why}").into());
         }
     }
-    Ok(all)
+    Ok((all, added))
 }
 
 /// Waits until the handlers `of` returns stop changing (unchanged for
@@ -2065,11 +2034,12 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
         }
         for (plugin, why) in processes.gone() {
             agent.problems.push(Problem::new(format!(
-                "a plugin stopped: plugin {plugin} stopped: {why}"
+                "a plugin stopped: {} stopped: {why}",
+                super::stopped_who(manifest, &plugin)
             )));
         }
         let offered = offered(&bridge).await?;
-        let by_process = process_offered(&processes).await?;
+        let (by_process, _) = process_offered(&processes).await?;
         // The agent's own tools: yoagent's, ask_owner, the servers'.
         let (mut tools, mut seen) = own_tools(manifest, session, cwd, sources);
         seen.extend(by_process.iter().map(|o| (o.name.clone(), (o.description.clone(), o.parameters.clone()))));
@@ -2132,7 +2102,7 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
             let allows = manifest
                 .plugins
                 .iter()
-                .any(|p| p.name == offer.plugin && p.allow.contains(name));
+                .any(|p| process::runs_as(p) == offer.plugin && p.allow.contains(name));
             let otherwise = match allows {
                 true => ToolKind::Allowed,
                 false => ToolKind::Asks,
@@ -2150,7 +2120,7 @@ async fn together(context: &Together_<'_>, agent: &mut Agent) {
                     // A plugin process's: the one yoagent keeps it from.
                     if let Some(offer) = process_tools.iter().find(|o| o.name == *name) {
                         let allows = |p: &crate::manifest::Plugin| {
-                            p.name == offer.plugin && p.allow.contains(name)
+                            process::runs_as(p) == offer.plugin && p.allow.contains(name)
                         };
                         if !manifest.plugins.iter().any(allows) {
                             agent.notes.push(format!(

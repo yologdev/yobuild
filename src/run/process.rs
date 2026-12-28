@@ -63,6 +63,11 @@ pub(crate) const SDK_FILES: &[(&str, &[u8])] = &[
         "hooks/hooks-host.mjs",
         include_bytes!("../../builder/hooks/hooks-host.mjs"),
     ),
+    // The DSH host (`builder/dsh/`): a Cordis context for DSH plugins.
+    (
+        "dsh/dsh-host.mjs",
+        include_bytes!("../../builder/dsh/dsh-host.mjs"),
+    ),
     // The pi builder's host (`builder/pi/`): what runs the pi adapter as a
     // plugin of this protocol.
     (
@@ -247,6 +252,8 @@ struct Function {
     /// A pi plugin's: its first extension file (how the host services
     /// find a pi plugin) and the session its dialogs are asked in.
     pi: Option<(String, Session)>,
+    /// The DSH plugins' process: the session its dialogs are asked in.
+    dsh: Option<Session>,
 }
 
 /// A call's arguments, an object (or none) holding only `keys`.
@@ -280,6 +287,9 @@ impl HostFunction for Function {
     async fn call(&self, call: HostCall<'_>) -> Result<Json, HostError> {
         if let Some((file, session)) = &self.pi {
             return self.pi(&call, file, session).await;
+        }
+        if let Some(session) = &self.dsh {
+            return self.dsh(&call, session).await;
         }
         let value = match self.name {
             "config" => {
@@ -360,6 +370,38 @@ impl Function {
                 let mut list = take(&["text"])?;
                 list.push(file());
                 host::call_from(&self.host, PI_HOST_SESSION, host::SESSION, "wake", list).await
+            }
+            other => Err(format!("no host function `{other}`")),
+        }
+        .map_err(HostError::new)?;
+        Ok(json!({ "value": value }))
+    }
+
+    /// A call of the DSH plugins' process (`dsh-host.mjs`, yobuild's own
+    /// code): the frontend's dialogs through the session, the host
+    /// services as the DSH host's row reached them.
+    async fn dsh(&self, call: &HostCall<'_>, session: &Session) -> Result<Json, HostError> {
+        let take = |keys: &[&str]| -> Result<Vec<Json>, HostError> {
+            let mut given = arguments(call.name, call.arguments, keys)?;
+            Ok(keys
+                .iter()
+                .map(|key| given.remove(*key).unwrap_or(Json::Null))
+                .collect())
+        };
+        let ui = crate::frontend::services::ui;
+        let row = host::DSH_HOST_ROW;
+        let value = match self.name {
+            "ui.request" => ui(session, "request", take(&["request", "timeoutMs"])?).await,
+            "ui.withdraw" => ui(session, "withdraw", take(&["key"])?).await,
+            "ui.frontends" => ui(session, "frontends", take(&[])?).await,
+            "session.info" => {
+                host::call_from(&self.host, row, host::SESSION, "info", take(&[])?).await
+            }
+            "session.wake" => {
+                host::call_from(&self.host, row, host::SESSION, "wake", take(&["text"])?).await
+            }
+            "workspace.cwd" => {
+                host::call_from(&self.host, row, host::WORKSPACE, "cwd", take(&[])?).await
             }
             other => Err(format!("no host function `{other}`")),
         }
@@ -550,7 +592,85 @@ pub(crate) fn tool_problem(name: &str) -> Option<String> {
 /// A plugin's label where yobuild names it: its manifest row's, as a
 /// rutis plugin's is (`plugin:<name>`).
 pub(crate) fn label(name: &str) -> String {
-    super::plugins::row_id(name)
+    match name == DSH {
+        true => "dsh".to_owned(),
+        false => super::plugins::row_id(name),
+    }
+}
+
+/// The one process every DSH plugin of a manifest runs in (design §19,
+/// step F): no manifest plugin can have this name.
+pub(crate) const DSH: &str = "(dsh)";
+
+/// The process a manifest plugin's tools come from, as [`Offered`] names
+/// it: its own, or the DSH plugins' one.
+pub(crate) fn runs_as(plugin: &crate::manifest::Plugin) -> &str {
+    match plugin.kind {
+        PluginKind::Dsh(_) => DSH,
+        _ => &plugin.name,
+    }
+}
+
+/// A started plugin as a notice names it: `plugin <name>`, or the DSH
+/// plugins together.
+pub(crate) fn said_name(name: &str) -> String {
+    match name == DSH {
+        true => "the DSH plugins' process".to_owned(),
+        false => format!("plugin {name}"),
+    }
+}
+
+/// Says why a DSH start was refused, from each waiting row's id and the
+/// services it injects that nobody provides (`None`: as the process said).
+pub(crate) type DshRefused<'a> = dyn Fn(&[(String, Vec<String>)]) -> Option<String> + Sync + 'a;
+
+/// The DSH plugins of a manifest, as their one process starts them.
+pub(crate) struct DshStart {
+    /// The DSH folder: where the rows' packages and Cordis resolve.
+    pub dir: PathBuf,
+    /// The rows, in the order they load: `{ id, name, config }`.
+    pub rows: Vec<Json>,
+    /// What the launch sets (DSH's home).
+    pub env: Vec<(String, String)>,
+    /// Services that must exist once the rows started, each with the row
+    /// that provides it: the DSH host's, without which every call would
+    /// run agentless, the grants unsaid.
+    pub needs: Vec<(String, String)>,
+}
+
+/// The host functions of the DSH plugins' process (`dsh-host.mjs`): the
+/// frontend's dialogs, and the host services the DSH host's rows inject —
+/// which refuse what the DSH plugins were not granted.
+const DSH_FUNCTIONS: [&str; 6] = [
+    "ui.request", "ui.withdraw", "ui.frontends", "session.info", "session.wake", "workspace.cwd",
+];
+
+/// How long the DSH rows may wait for the services they inject before the
+/// start is refused, in milliseconds (the two looks the bridge's probe
+/// took: 1 s, then 3 s).
+const DSH_WAIT: u64 = 4000;
+
+/// How long the DSH rows are given while one's `apply` still runs, in
+/// milliseconds (the bridge's `LOAD_TIMEOUT`).
+const DSH_LOADING: u64 = 60_000;
+
+/// How long the DSH plugins' process has to answer `initialize`: it loads
+/// the DSH base and every row first.
+const DSH_START_TIME: Duration = Duration::from_secs(90);
+
+/// Why the DSH plugins' process refused to start, when it said which rows
+/// wait for which services (`DSH_WAITING <json>` in `error`): each row's id
+/// and the services it injects that nobody provides.
+pub(crate) fn dsh_waiting(error: &str) -> Option<Vec<(String, Vec<String>)>> {
+    #[derive(serde::Deserialize)]
+    struct Waiting {
+        id: String,
+        missing: Vec<String>,
+    }
+    let (_, rest) = error.split_once("DSH_WAITING ")?;
+    let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Vec<Waiting>>();
+    let waiting = values.next()?.ok()?;
+    Some(waiting.into_iter().map(|w| (w.id, w.missing)).collect())
 }
 
 /// One started plugin.
@@ -575,6 +695,10 @@ pub(crate) struct Starting<'a> {
     pub pi: &'a [(String, Json)],
     pub pi_adapter: &'a Path,
     pub session: &'a Session,
+    /// The DSH plugins' rows, when the manifest has any.
+    pub dsh: Option<DshStart>,
+    /// Says a DSH start refused for rows that wait, in the plan's words.
+    pub dsh_refused: &'a DshRefused<'a>,
 }
 
 /// The manifest's `plugin = …` entries, started.
@@ -676,12 +800,14 @@ impl Processes {
             pi,
             pi_adapter,
             session,
+            dsh,
+            dsh_refused,
         } = starting;
         let hooks = manifest
             .plugins
             .iter()
             .any(|p| matches!(p.kind, PluginKind::Hooks { .. }));
-        if files(manifest).next().is_none() && pi.is_empty() && !hooks {
+        if files(manifest).next().is_none() && pi.is_empty() && !hooks && dsh.is_none() {
             return Ok(Processes::default());
         }
         // The cache's home when there is one (the binary's), else a
@@ -698,7 +824,7 @@ impl Processes {
             _built: None,
             folders: Vec::new(),
         };
-        let built = match pi.is_empty() {
+        let built = match pi.is_empty() && dsh.is_none() {
             true => None,
             // Each pi plugin's start file: under the cache's home, which
             // no confined plugin can write (the sandbox leaves the temp
@@ -714,7 +840,7 @@ impl Processes {
                     // file is read once, as its plugin starts.)
                     crate::install::remove_old_partials(&parent);
                     let folder = tempfile::Builder::new()
-                        .prefix("pi.partial-")
+                        .prefix("start.partial-")
                         .tempdir_in(&parent)
                         .map_err(|e| format!("{}: {e}", parent.display()))?;
                     #[cfg(unix)]
@@ -742,11 +868,36 @@ impl Processes {
                 .iter()
                 .find(|(name, _)| *name == p.name)
                 .map(|(_, config)| (p, sdk.dir.join("pi").join("pi-host.mjs"), Some(config))),
+            // Every DSH plugin runs in one process (below).
+            PluginKind::Dsh(_) => Some((p, sdk.dir.join("dsh").join("dsh-host.mjs"), None)),
             _ => None,
         });
+        let mut dsh = dsh;
         for (plugin, path, pi_config) in entries {
             let path = path.as_path();
-            let failed = |e: String| -> BoxError { format!("plugin {}: {e}", plugin.name).into() };
+            // The DSH plugins' one process, where the first of them stands.
+            let dsh_now = match &plugin.kind {
+                PluginKind::Dsh(_) => match dsh.take() {
+                    Some(start) => Some(start),
+                    None => continue,
+                },
+                _ => None,
+            };
+            let name = match &dsh_now {
+                Some(_) => DSH.to_owned(),
+                None => plugin.name.clone(),
+            };
+            let failed = |e: String| -> BoxError {
+                match &dsh_now {
+                    Some(_) => {
+                        let waiting = dsh_waiting(&e).and_then(|rows| dsh_refused(&rows));
+                        waiting
+                            .unwrap_or_else(|| format!("the DSH plugins: {e}"))
+                            .into()
+                    }
+                    None => format!("plugin {}: {e}", plugin.name).into(),
+                }
+            };
             let hooks = match &plugin.kind {
                 PluginKind::Hooks { path } => Some(path),
                 _ => None,
@@ -766,6 +917,7 @@ impl Processes {
             let lookup = |name: &str| std::env::var(name).ok();
             let config = match pi_config {
                 Some(_) => Map::new(),
+                None if dsh_now.is_some() => Map::new(),
                 None => plugin
                     .config_with(lookup)
                     .map_err(|e| failed(e.to_string()))?
@@ -781,6 +933,30 @@ impl Processes {
                     failed(format!("{}: a path that is not UTF-8", file.display()))
                 })?;
                 args.extend([file.to_owned(), plugin.name.clone()]);
+            }
+            // The DSH plugins: the DSH host, told its rows in a file of its
+            // own (found by `measure` as a pi plugin's is).
+            let mut env = env;
+            if let (Some(start), Some(built)) = (&dsh_now, &built) {
+                let folder = built.path().join(processes.running.len().to_string());
+                std::fs::create_dir(&folder)
+                    .map_err(|e| failed(format!("{}: {e}", folder.display())))?;
+                let file = folder.join("package.json");
+                processes.folders.push((label(DSH), folder));
+                let told = json!({
+                    "name": DSH, "dir": start.dir, "rows": start.rows, "wait": DSH_WAIT, "loading": DSH_LOADING,
+                    "needs": start.needs.iter().map(|(row, service)| json!({ "row": row, "service": service })).collect::<Vec<_>>(),
+                });
+                std::fs::write(&file, told.to_string())
+                    .map_err(|e| failed(format!("{}: {e}", file.display())))?;
+                args.push(
+                    file.to_str()
+                        .ok_or_else(|| {
+                            failed(format!("{}: a path that is not UTF-8", file.display()))
+                        })?
+                        .to_owned(),
+                );
+                env.extend(start.env.iter().cloned());
             }
             // A pi plugin: the pi host, told its adapter and its config in a
             // file of its own.
@@ -828,19 +1004,25 @@ impl Processes {
             let config = Arc::new(config);
             let mut options = PluginOptions::new()
                 .own_process_group(true)
-                .with_initialize_timeout(START_TIME);
+                .with_initialize_timeout(match dsh_now.is_some() {
+                    true => DSH_START_TIME,
+                    false => START_TIME,
+                });
             let names = match pi_config {
                 Some(_) => pi_functions(plugin),
+                None if dsh_now.is_some() => DSH_FUNCTIONS.to_vec(),
                 None => functions(plugin, ask_owner.is_some()),
             };
             // A pi tool may ask its user, who answers in their own time.
             let mut tools_unbounded = false;
-            if pi_config.is_some() {
+            // (So may a DSH tool: `ask_user_question`.)
+            if pi_config.is_some() || dsh_now.is_some() {
                 tools_unbounded = true;
             }
             for name in names {
                 let function = Function {
                     name,
+                    dsh: dsh_now.as_ref().map(|_| session.clone()),
                     plugin: plugin.name.clone(),
                     host: host.clone(),
                     ask_owner: ask_owner.clone(),
@@ -856,6 +1038,7 @@ impl Processes {
                         // (The pi host is yobuild's own file: not the plugin's.)
                         Some(_) => failed(format!("it did not start: {e}")),
                         None if hooks.is_some() => failed(format!("it did not start: {e}")),
+                        None if dsh_now.is_some() => failed(format!("they did not start: {e}")),
                         None => failed(format!("it did not start ({}): {e}", path.display())),
                     })?;
             // A hook script has its own limit in the hooks file (ten
@@ -882,6 +1065,14 @@ impl Processes {
                 started.close(Duration::ZERO).await;
                 return Err(failed(problem));
             }
+            // The DSH plugins' process is told its name; no other plugin
+            // may give itself that one (its log lines are read by it).
+            if dsh_now.is_none() && started.info().name() == DSH {
+                started.close(Duration::ZERO).await;
+                return Err(failed(format!(
+                    "it names itself `{DSH}`, the name of the DSH plugins' process: give it another"
+                )));
+            }
             // A policy may ask the owner, who has `UI_TIMEOUT` to answer.
             let started = match plugin.policy && hooks.is_none() {
                 true => started
@@ -905,8 +1096,8 @@ impl Processes {
                 None => started,
             };
             tracing::info!(
-                "plugin {}: started as `{}` (hooks: {}; tools: {})",
-                plugin.name,
+                "{}: started as `{}` (hooks: {}; tools: {})",
+                said_name(&name),
                 started.info().name(),
                 hooks_of(&started).join(", "),
                 started
@@ -918,7 +1109,7 @@ impl Processes {
                     .join(", "),
             );
             processes.running.push(Running {
-                name: plugin.name.clone(),
+                name: name.clone(),
                 plugin: started,
                 said: false,
             });

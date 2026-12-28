@@ -40,7 +40,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value as Json;
-use yobuild::manifest::{Manifest, PluginKind, Tools};
+use yobuild::manifest::{Manifest, Tools};
 
 /// The tests' cache of installed packages, shared with `cli_test`.
 const CACHE: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/yobuild-home");
@@ -669,9 +669,7 @@ fn holds_all(
         .unwrap_or_else(|e| panic!("check's JSON ({e}): {}", ran.stderr));
     assert_eq!(report["ok"], true, "{report:#}");
     let entries = report["entries"].as_array().unwrap();
-    // No note, but the one a DSH plugin with grants always gets (alone it
-    // is probed without the DSH host; the scripted runs exercise it).
-    const GRANTED_DSH: &str = "probed without the DSH host: its grants are not exercised alone";
+    // No note, but:
     // And the kept environment's: this process's own variables are left
     // out of the plugins and servers (design §12 "Step 5").
     const KEPT: &str = "plugins and stdio MCP servers start with the kept environment (";
@@ -699,11 +697,6 @@ fn holds_all(
         (n.starts_with("its code reads `") && n.contains("`, which is set here"))
             || n.contains(" hold(s) a password, ")
     };
-    // `check`'s probe alone is said only with a DSH plugin.
-    let probed = parsed
-        .plugins
-        .iter()
-        .any(|p| matches!(p.kind, PluginKind::Dsh(_)));
     for notes in entries
         .iter()
         .chain([&report["agent"]])
@@ -715,13 +708,7 @@ fn holds_all(
             // What `[extend]` lets the agent do, said whenever it is there
             // (counted below: once).
             let extend = is_extend(n);
-            assert!(
-                n == GRANTED_DSH || n.starts_with(KEPT) || here(n) || extend,
-                "{report:#}"
-            );
-            if n.starts_with(KEPT) {
-                assert_eq!(n.contains("probed alone"), probed, "{n}");
-            }
+            assert!(n.starts_with(KEPT) || here(n) || extend, "{report:#}");
         }
     }
     if parsed.extend.is_some() {
