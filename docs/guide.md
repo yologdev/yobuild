@@ -182,6 +182,13 @@ web = true
     package has its lock, as an agent copied by `yobuild new --from`
     does). Without the runtime, `run` and `check` refuse before anything
     starts, naming the command.
+- **Plugins as programs** (`plugin = "./guard.mjs"`, `./calc.py`, or an
+  executable) are the simplest plugin of your own: one file that runs as
+  a process and speaks yoagent's plugin protocol. Nothing to install —
+  `import { definePlugin } from "yoagent-plugin"` (Node) and `from
+  yoagent_plugin import Plugin` (Python) find the SDK yobuild ships. It
+  can offer tools and judge or change the run through hooks; what it may
+  ask of yobuild is what its `grants` name.
 - **yobuild's own plugins** are named, not given a path:
   - `rutis = "yobuild:todo-plan"` draws a plan on the page;
   - `rutis = "yobuild:search-links"` turns search results into links;

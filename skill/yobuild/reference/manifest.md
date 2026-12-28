@@ -164,6 +164,16 @@ price`").
   and `@arcships/rutis` (the SDK) at the same version (`parts.md`).
   Or one of yobuild's own, `rutis = "yobuild:todo-plan"` or
   `"yobuild:search-links"` (`parts.md`): no `runtime` needed (Node).
+- `plugin = "<path>"` (`./`, `../` or `/`): a yoagent plugin — a local
+  program that runs as a process of its own and speaks the plugin
+  protocol on its standard input and output (`parts.md`, "A plugin of
+  its own"). Started by its name: `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`,
+  `.cts` with `node`, `.py` with `python3`, anything else as the program
+  it is (executable). Nothing to install: `import { definePlugin } from
+  "yoagent-plugin"` (Node) and `from yoagent_plugin import Plugin`
+  (Python) find yobuild's copy of the SDK. Its hooks judge and change the
+  agent's run (`policy = true` needs a `beforeTool` hook); `config` is
+  what its `config` host function answers.
 
 And optionally:
 - `name`: unique among plugins and servers. The default: a package's
@@ -173,8 +183,9 @@ And optionally:
   without asking. Not `bash`, `write_file`, `write`, `edit_file`, `edit`
   (judged call by call), not `ask_owner`, not a name with `__`. Freed only
   when that plugin offers it (`check` says when another does).
-- `policy = true`: this pi or rutis plugin is the approval policy: while
-  no plugin judging calls is up, every call is denied. Usually with
+- `policy = true`: this pi or rutis plugin, or `plugin = …` process, is
+  the approval policy: while no plugin judging calls is up, every call is
+  denied (a process that died, or does not answer, denies). Usually with
   `gate = "off"`. Not on a DSH plugin.
 - `grants = { ... }`: what yobuild, as the plugin's host, gives it beyond
   what every plugin has — each off unless granted, and named by `check`.
@@ -193,6 +204,15 @@ And optionally:
   true, judged: false }` with `gate = "off"`); a rutis plugin also
   `host_approval.ask(question, details?)` (Allow/Block put to the owner,
   naming the plugin, answered `"allow"`, `"block"` or `"unanswered"`).
+  On a `plugin = …` process the same four grants, as host functions it
+  calls with `ctx.host.call(name, arguments)`, each answering `{ value }`
+  (it is told the names it was granted and can call no other):
+  `workspace.cwd` (`workspace`), `session.model` (`model`),
+  `session.wake { text }` (`wake`); and for every such plugin `config`,
+  `workspace.trusted` (false without `trust`), `session.info`,
+  `approval.judge { argv, cwd? }`, `approval.ask { question, details? }`,
+  and with `[builtins] ask_owner`, `ask_owner.ask { question, why?,
+  options? }` (answers the question's number).
   On a DSH plugin, `workspace`, `wake` and `env` only, `wake` with
   `workspace`, and **the same on every DSH plugin** (else refused): one DSH host — a
   stand-in DSH agent in the agent's folder — serves them all. It is what

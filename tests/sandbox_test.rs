@@ -154,6 +154,15 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
         ),
     )
     .unwrap();
+    // A yoagent plugin: a process of its own, with yobuild's copy of the SDK.
+    std::fs::write(
+        project.join("proc.mjs"),
+        format!(
+            "{}import {{ definePlugin }} from 'yoagent-plugin'\nseen()\ndefinePlugin({{ name: 'proc' }})\n",
+            probe("proc")
+        ),
+    )
+    .unwrap();
     let server = project.join("server.sh");
     std::fs::write(
         &server,
@@ -180,6 +189,7 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
              [[plugin]]\npi = \"./pi.ts\"\n\
              [[plugin]]\ndsh = \"./dsh.ts\"\n\
              [[plugin]]\nname = \"plug\"\nrutis = \"./r/plug.ts\"\nruntime = \"node\"\n\
+             [[plugin]]\nplugin = \"./proc.mjs\"\n\
              [[mcp]]\nname = \"server\"\nnpm = \"./server.sh\"\n\
              [sandbox]\nwrite = [\"../allowed\"]\nhide = [\"../secret\"]\n",
     )
@@ -231,7 +241,7 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{stderr}");
-    for name in ["pi", "dsh", "rutis", "mcp"] {
+    for name in ["pi", "dsh", "rutis", "proc", "mcp"] {
         assert_eq!(lines(name, &stderr), 1, "{name}");
     }
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{stderr}");
@@ -278,6 +288,7 @@ fn plugins_and_servers_write_only_where_the_sandbox_lets_them() {
         assert!(lines(name, &stderr) >= 1, "{name}");
     }
     assert_eq!(lines("rutis", &stderr), 2);
+    assert_eq!(lines("proc", &stderr), 2);
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
 
     // A DSH package, pinned: the helper that reads its bundle starts

@@ -233,6 +233,68 @@ yobuild's own plugins are named, not given a path:
 
 The first two are UI plugins: they offer no tools.
 
+### A plugin of its own (`[[plugin]] plugin = "…"`)
+
+One file, no package, nothing to install. It runs as a process of its
+own; yobuild starts it with the agent and talks to it on its standard
+input and output — so **never print to standard output** in it (log with
+the SDK's `log`, or to standard error).
+
+```js
+// plugins/guard.mjs — [[plugin]] plugin = "./plugins/guard.mjs"
+import { definePlugin } from "yoagent-plugin";
+
+definePlugin({
+  name: "guard",
+  tools: [
+    {
+      name: "word_count",
+      description: "Counts the words of a text",
+      parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+      execute: ({ text }) => String(text.trim().split(/\s+/).length),
+    },
+  ],
+  hooks: {
+    // Every call the agent makes, before it runs. A decision must be said.
+    beforeTool({ call }) {
+      return call.name === "bash" && /\brm\b/.test(call.arguments.command ?? "")
+        ? { decision: "deny", reason: "this agent removes nothing" }
+        : { decision: "allow" };
+    },
+  },
+});
+```
+
+- **Tools** are offered under their own names; list those that may run
+  unasked in the entry's `allow`. A tool returns a text, or `{ content:
+  [{ type: "text", text }], is_error }`.
+- **Tool names**: 1 to 64 letters, digits, `_`, `-`, and no `__` (an MCP
+  server's tools are named so); else the plugin is refused as it starts.
+- **Hooks**: `input`, `beforeModel`, `beforeTool` and `stop` answer a
+  decision (`{ decision: "allow" }`, `"deny"`, `"modify"`, … — the SDK's
+  types list them) and answering nothing is refused; `afterTool` may
+  answer nothing; `event` only hears. When a hook fails or does not
+  answer in time (30 s), what it guards does not go on: `beforeTool`
+  denies the call, `input` rejects the prompt, `beforeModel` fails the
+  run (a failing `stop` lets the run end). A plugin whose process ended
+  is not started again: its hooks keep refusing until the agent is
+  restarted, so keep `input` and `beforeModel` hooks for plugins that
+  must not be skipped. Mark the plugin `policy = true` when its
+  `beforeTool` is the agent's approval policy (usually with `gate =
+  "off"`): it then has the owner's time (5 minutes) to answer, which a
+  hook calling `approval.ask` needs — another plugin's hook has 30 s,
+  so ask the owner from a tool, or be the policy.
+- **What it asks of yobuild**: `(await ctx.host.call("workspace.cwd")).value`
+  inside a hook or a tool — the host functions `manifest.md` lists under
+  `grants`. `ctx.host.functions` names those it was granted.
+- **Python**: `plugin = "./plugins/calc.py"`, `from yoagent_plugin import
+  Plugin`, `@plugin.tool(name, description, schema)`, `@plugin.hook("before_tool")`,
+  `plugin.run()`.
+- It gets the kept environment only (name what it needs in `grants = {
+  env = [...] }`), runs in the agent's folder, and inside `[sandbox]`
+  when the manifest has one. `check` starts it alone and with the agent
+  and lists its tools and hooks.
+
 ## MCP servers (`[[mcp]]`)
 
 Any MCP server works: stdio (`npm = "<package>@<version>"`, run from
