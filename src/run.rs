@@ -547,8 +547,9 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         // without a policy plugin up, every call is denied.
         // (A `plugin = …` process that is the policy is an extension of
         // its own, whose checks refuse when it cannot answer.)
-        let bridged =
-            |p: &crate::manifest::Plugin| p.policy && !matches!(p.kind, PluginKind::Process { .. });
+        let bridged = |p: &crate::manifest::Plugin| {
+            p.policy && !matches!(p.kind, PluginKind::Process { .. } | PluginKind::Pi(_))
+        };
         match manifest.plugins.iter().any(bridged) {
             true => extension
                 .require_policy()
@@ -626,6 +627,8 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         agent = agent.with_extension(budget);
     }
     // Last: each run's plugin time and the runtimes' memory (design §9).
+    let mut runtimes = runtimes;
+    runtimes.extend(processes.folders());
     if !runtimes.is_empty() || !processes.is_empty() {
         let registry = bridge.registry().clone();
         let say = (options_measure || once).then(|| session.clone());
@@ -1159,6 +1162,8 @@ fn allowed(manifest: &Manifest) -> (Vec<String>, Vec<String>) {
 /// no row ("language plugin (session …)") is nobody's.
 #[derive(Debug, Clone, PartialEq)]
 enum Offerer {
+    // (No longer made: a pi plugin is a process. Removed with the bridge.)
+    #[allow(dead_code)]
     Pi(Vec<PathBuf>),
     Dsh(Vec<String>),
     Rutis(String),
@@ -1200,16 +1205,21 @@ impl Offerer {
     }
 }
 
+/// The pi builder's own files, by name (`builder/pi/`): part of what a
+/// lock's `pi` set records it was built by (`install::pi_checksum`).
+pub(crate) fn builder_files() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    process::SDK_FILES
+        .iter()
+        .filter(|(name, _)| name.starts_with("pi/"))
+        .copied()
+}
+
 /// Who may offer `plugin`'s allowed tools.
 fn offerer(plugin: &crate::manifest::Plugin, plan: &plugins::Plan) -> Offerer {
     match &plugin.kind {
-        PluginKind::Pi(_) => Offerer::Pi(
-            plan.pi_files
-                .iter()
-                .find(|(name, _)| *name == plugin.name)
-                .map(|(_, files)| files.clone())
-                .unwrap_or_default(),
-        ),
+        // A process of its own (`builder/pi/pi-host.mjs`): what it offers
+        // is its plugin's.
+        PluginKind::Pi(_) => Offerer::Process(plugin.name.clone()),
         PluginKind::Dsh(_) => Offerer::Dsh(plugins::dsh_plugin_rows(plan, &plugin.name)),
         PluginKind::Rutis { .. } => Offerer::Rutis(plugins::row_id(&plugin.name)),
         // A UI plugin offers no tools (and allows none).
@@ -1530,7 +1540,7 @@ async fn start(
     root: &Ctx,
     manifest: &Manifest,
     plan: &plugins::Plan,
-    layout: &Layout,
+    _layout: &Layout,
     session: &Session,
     cwd: &Path,
     scratch: Option<&Scratch>,
@@ -1571,11 +1581,6 @@ async fn start(
                 .ok_or_else(|| format!("`yobuild:{name}` is not one of yobuild's UI plugins"))?;
             builtin.add_to(session, &plugin.name);
         }
-    }
-    if plan.pi {
-        let dir = layout.adapters.join("pi");
-        builder = builder.node("pi", &dir);
-        runtimes.push(("pi".into(), dir));
     }
     // DSH's own host services, on request, and the DSH host's session log:
     // in a home of their own.
@@ -1649,6 +1654,9 @@ async fn start(
         host: services,
         ask_owner: ask_owner.clone(),
         home,
+        pi: &plan.pi_plugins,
+        pi_adapter: &plan.pi_adapter,
+        session,
     })
     .await?;
     Ok(Started {

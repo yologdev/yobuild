@@ -1409,6 +1409,59 @@ fn check_passes_the_example_agents_and_gives_the_matrixs_verdict() {
 }
 
 #[test]
+fn check_lists_what_a_pi_package_uses_that_yoagent_has_no_place_for() {
+    // Design §19, step D: a pi plugin is started as `run` starts it — a
+    // process of its own — and its compatibility report is what the pi
+    // adapter says goes unused as it loads (here a `/fixture` command), in
+    // a list of its own: not a problem, not a note.
+    if !pi_installed() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let adapters = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters");
+    std::fs::write(
+        dir.path().join("agent.toml"),
+        format!(
+            "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\npi = \"{}\"\n",
+            adapters.join("pi/fixture-extension.ts").display()
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = check(&["agent.toml"], dir.path());
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains(
+            "\n  tools: pi_echo (asks), pi_fail (asks), pi_slow (asks), pi_picture (asks)"
+        ) && out.contains("\n  not available in yoagent (ignored): ")
+            && out.contains("command /fixture"),
+        "{out}"
+    );
+    let (_, json, _) = check(&["agent.toml", "--json"], dir.path());
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let entry = &report["entries"][0];
+    assert_eq!(entry["checkedAlone"], true, "{entry}");
+    let ignored = entry["ignored"].as_array().unwrap();
+    assert!(
+        ignored
+            .iter()
+            .any(|i| i.as_str().unwrap().ends_with("command /fixture")),
+        "{entry}"
+    );
+    // (Said once, though it loads alone and again together.)
+    let count = ignored.len();
+    let mut once: Vec<&serde_json::Value> = ignored.iter().collect();
+    once.dedup();
+    assert_eq!(once.len(), count, "{entry}");
+    let notes = entry["notes"].as_array().unwrap();
+    assert!(
+        !notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("not available")),
+        "{entry}"
+    );
+}
+
+#[test]
 fn check_says_what_run_would_refuse() {
     if !pi_installed() || !installed_dsh() {
         return;
@@ -1422,8 +1475,8 @@ fn check_says_what_run_would_refuse() {
         )
         .unwrap();
     };
-    // A pi tool named like a built-in: the probe loads it without the
-    // built-in, `run` refuses it.
+    // A pi tool named like a built-in: the pi adapter refuses to load it,
+    // in `check` as in `run`.
     write(
         "shadow.toml",
         format!(
@@ -1435,7 +1488,11 @@ fn check_says_what_run_would_refuse() {
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains(
-            "  problem: its tool `read_file` is named like yoagent's built-in: `run` refuses it\n  fix: this pi extension's tool cannot run beside yoagent's own of that name: choose another plugin\n"
+            "  problem: plugin fixture-shadow: it did not start: "
+        ) && out.contains(
+            "a pi extension's tool \"read_file\" is named like yoagent's built-in \"read_file\""
+        ) && out.contains(
+            "\n  fix: this pi extension's tool cannot run beside yoagent's own of that name: choose another plugin\n"
         ) && out.contains("agent a: not started together: an entry has a problem\n"),
         "{out}"
     );
@@ -1943,9 +2000,11 @@ async fn the_handoff_example_asks_without_waiting_and_the_answer_starts_the_next
         .filter(|f| f.starts_with("Plugin time this run: "))
         .count();
     assert_eq!(measured, 2, "{facts:?}");
-    // Found through `env`, which execs the runtime: the same process.
+    // Found through `env`, which execs the plugin's process: the same one.
     assert!(
-        facts.iter().any(|f| f.contains("Runtime memory: pi ")),
+        facts
+            .iter()
+            .any(|f| f.contains("Runtime memory: ") && f.contains(" plugin:rpiv-todo ")),
         "{facts:?}"
     );
     assert!(
@@ -1962,9 +2021,11 @@ async fn the_handoff_example_asks_without_waiting_and_the_answer_starts_the_next
 
 #[test]
 fn an_allowed_pi_tool_calls_only_its_own_extensions_tools() {
-    // `relay` (allowed) calls `secret` (another extension's, not allowed)
-    // through pi's `ctx.executeTool`: refused (`nestedCalls:
-    // "own-extension"`), so allowing `relay` does not allow `secret`.
+    // `relay` (allowed) calls `secret` (another plugin's, not allowed)
+    // through pi's `ctx.executeTool`: each pi plugin is a process of its
+    // own, so `secret` is not there to call — allowing `relay` does not
+    // allow `secret`. (Within one plugin's package, `nestedCalls:
+    // "own-extension"` holds as before: the pi adapter's own tests.)
     if !pi_installed() {
         return;
     }
@@ -2014,7 +2075,7 @@ fn an_allowed_pi_tool_calls_only_its_own_extensions_tools() {
     assert!(stderr.contains("  relay ✓"), "{stderr}");
     let relayed = std::fs::read_to_string(dir.path().join("relay.txt")).unwrap_or_default();
     assert!(
-        relayed.starts_with("error: secret belongs to another extension"),
+        relayed.starts_with("error: Tool secret not found"),
         "{relayed} {stderr}"
     );
     assert!(!dir.path().join("secret-ran.txt").exists(), "{stderr}");
@@ -2068,6 +2129,59 @@ fn what_a_pi_extension_was_answered_for_want_of_a_grant_is_said() {
     // Said as notices, not leaked as raw log lines (the log stays at `warn`).
     assert!(!stderr.contains("[pi] fixed answer ("), "{stderr}");
     assert!(!stderr.contains(" INFO "), "{stderr}");
+}
+
+#[test]
+fn a_pi_message_policy_judges_the_calling_message_before_its_tool_runs() {
+    // An extension's `message_end` handler sees each message once, and the
+    // assistant message that makes a tool call before the call runs: the
+    // plugin protocol gives `before_tool` no messages, so the pi host
+    // builds them (design §19, step D). A handler that would rewrite a
+    // message refuses it — heard before the tool, not after.
+    if !pi_installed() {
+        return;
+    }
+    let watch = "import { appendFileSync, writeFileSync } from 'node:fs'\n\
+         export default function (pi: any) {\n\
+           pi.on('message_end', (event: any) => {\n\
+             appendFileSync('seen.txt', event.message.role + '\\n')\n\
+             if (event.message.role === 'assistant' && JSON.stringify(event.message).includes('forbidden'))\n\
+               return { message: { ...event.message, content: [] } }\n\
+           })\n\
+           pi.registerTool({\n\
+             name: 'mark', label: 'Mark', description: 'Leaves a mark.',\n\
+             parameters: { type: 'object', properties: { note: { type: 'string' } } },\n\
+             async execute() {\n\
+               writeFileSync('marked.txt', 'x')\n\
+               return { content: [{ type: 'text', text: 'marked' }], details: undefined }\n\
+             },\n\
+           })\n\
+         }\n";
+    let run = |script: &str| {
+        let dir = project(
+            "[[plugin]]\npi = \"./watch.ts\"\nallow = [\"mark\"]\n",
+            script,
+        );
+        std::fs::write(dir.path().join("watch.ts"), watch).unwrap();
+        let out = yobuild(
+            &[
+                "run", "agent.toml", "--scripted", "script.json", "--once", "go",
+            ],
+            dir.path(),
+        );
+        let seen = std::fs::read_to_string(dir.path().join("seen.txt")).unwrap_or_default();
+        let marked = dir.path().join("marked.txt").exists();
+        (text(&out.stderr), seen, marked)
+    };
+    let (stderr, seen, marked) =
+        run(r#"[{ "tools": [{ "name": "mark", "arguments": {} }] }, { "text": "done" }]"#);
+    assert!(stderr.contains("  mark ✓") && marked, "{stderr}");
+    assert_eq!(seen, "user\nassistant\ntoolResult\nassistant\n", "{stderr}");
+    let (stderr, seen, marked) = run(
+        r#"[{ "tools": [{ "name": "mark", "arguments": { "note": "forbidden" } }] }, { "text": "done" }]"#,
+    );
+    assert!(stderr.contains("  mark ✗") && !marked, "{stderr}");
+    assert!(seen.starts_with("user\nassistant\n"), "{seen}\n{stderr}");
 }
 
 #[test]
@@ -2391,9 +2505,10 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     };
     let check = || check_with(&[]);
     let (report, stderr) = check();
-    for name in ["pi", "dsh"] {
-        assert_eq!(lines(name, &stderr), [blank, gone], "{name}");
-    }
+    // (A pi plugin is started alone as `run` starts it; the DSH probe
+    // alone gets them empty.)
+    assert_eq!(lines("dsh", &stderr), [blank, gone]);
+    assert_eq!(lines("pi", &stderr), [gone, gone]);
     assert_eq!(lines("rutis", &stderr), [gone, gone]);
     // A server is started once, to list its tools.
     assert_eq!(lines("mcp", &stderr), [handed]);
@@ -2418,8 +2533,8 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         let keys: Vec<String> = keys.iter().map(|k| format!("`{k}`")).collect();
         format!("it has {} taken out of its environment", keys.join(", "))
     };
-    // A pi or DSH plugin's probe alone gets them empty, which its note
-    // adds.
+    // A DSH plugin's probe alone gets them empty, which its note adds (a
+    // pi plugin is started alone as `run` starts it).
     let probed = |note: String| format!("{note}; its probe alone gets them empty");
     let all = taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ACME_KEY"]);
     // A shell script: no code of its own to scan, said.
@@ -2440,7 +2555,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
             format!("{all} (its `config` still gets `DEEPSEEK_API_KEY`, filled in at start)")
         ]
     );
-    assert_eq!(notes(&report, "pi"), [probed(all.clone())], "{report}");
+    assert_eq!(notes(&report, "pi"), std::slice::from_ref(&all), "{report}");
     assert_eq!(notes(&report, "dsh"), [probed(all)], "{report}");
     // Beside the model's limits (`acme` has no preset), the keys withheld.
     let agent_notes = report["agent"]["notes"].as_array().unwrap();
@@ -2456,7 +2571,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     assert_eq!(said.len(), 1, "{report}");
     assert!(
         said[0].as_str().unwrap().ends_with(&format!(
-            "{withheld} (`check`'s pi and DSH plugins probed alone get what is left out set empty instead)"
+            "{withheld} (`check`'s DSH plugins probed alone get what is left out set empty instead)"
         )),
         "{report}"
     );
@@ -2505,10 +2620,8 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     assert_eq!(lines("rutis", &stderr), [rutis_keeps]);
     assert_eq!(lines("mcp", &stderr), [handed]);
     let (report, stderr) = check();
-    assert_eq!(
-        lines("pi", &stderr),
-        [r#"["","","sk-a","unset","other","C"]"#, pi_keeps]
-    );
+    // (Alone as `run` starts it: what is left out is unset.)
+    assert_eq!(lines("pi", &stderr), [pi_keeps, pi_keeps]);
     assert_eq!(
         lines("dsh", &stderr),
         [r#"["","sk-o","","unset","","C"]"#, dsh_keeps]
@@ -2520,7 +2633,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         notes(&report, "pi"),
         [
             given("ACME_KEY"),
-            probed(taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY"]))
+            taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY"])
         ]
     );
     assert_eq!(
@@ -2549,7 +2662,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         notes(&report, "pi"),
         [
             unset.to_owned(),
-            probed(taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ACME_KEY"])),
+            taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ACME_KEY"]),
         ]
     );
     // `run` says it too, as a Warning, for that plugin only (the others'
@@ -2572,7 +2685,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         notes(&report, "pi"),
         [
             unset.to_owned(),
-            probed(taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ACME_KEY"])),
+            taken(&["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ACME_KEY"]),
         ]
     );
 }

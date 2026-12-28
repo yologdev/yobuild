@@ -77,8 +77,12 @@ pub(crate) struct Plan {
     /// What confines every runtime but the terminal UI's, with `[sandbox]`
     /// (design §17).
     pub sandbox: Option<Arc<Sandbox>>,
-    /// Start the `pi` runtime (`adapters/pi`).
-    pub pi: bool,
+    /// The pi plugins, each with the pi adapter's config for it: one
+    /// process a plugin (`run/process.rs`, `builder/pi/pi-host.mjs`), the
+    /// adapter in `adapters/pi`.
+    pub pi_plugins: Vec<(String, Json)>,
+    /// The pi adapter's folder (`adapters/pi`).
+    pub pi_adapter: PathBuf,
     /// Start the `dsh` runtime, in `dsh_dir`.
     pub dsh: bool,
     /// Load the DSH host (its stand-in agent; design §12, "Step 2"): the DSH
@@ -393,18 +397,13 @@ pub(crate) fn plan(
     let mut plan = Plan {
         sandbox,
         pi_handler: format!("pi-extensions-{suffix}"),
+        pi_adapter: layout.adapters.join("pi"),
         dsh_handler: format!("dsh-tools-{suffix}"),
         dsh_dir: sets
             .get(Set::Dsh)
             .map_or_else(|| layout.adapters.join("dsh"), Path::to_path_buf),
         ..Plan::default()
     };
-    let mut extensions: Vec<Json> = Vec::new();
-    // The pi plugins' grants (design §12, "Step 3"): the adapter's settings
-    // by extension file, and whether it is told the model.
-    let mut exec_for = serde_json::Map::new();
-    let mut trusted_for = serde_json::Map::new();
-    let mut wake_for = serde_json::Map::new();
     let mut dsh_rows: Vec<Row> = Vec::new();
     for plugin in &manifest.plugins {
         let failed = |e: BoxError| -> BoxError { format!("plugin {}: {e}", plugin.name).into() };
@@ -413,8 +412,6 @@ pub(crate) fn plan(
             // No row: a module the page loads (`run::start` offers it).
             PluginKind::Ui(_) => {}
             PluginKind::Pi(source) => {
-                plan.keep("pi", &plugin.name, &plugin.grants.env)
-                    .map_err(failed)?;
                 if config.is_some() {
                     return Err(failed("a pi extension takes no config".into()));
                 }
@@ -441,20 +438,41 @@ pub(crate) fn plan(
                 // Its grants, by each extension file as `extensions` spells
                 // it (the adapter's keys resolve as its entries do).
                 let g = &plugin.grants;
-                for file in found.extensions.iter().filter_map(Json::as_str) {
-                    match g.exec {
-                        ExecGrant::Off => {}
-                        ExecGrant::Gate => _ = exec_for.insert(file.to_owned(), json!("gate")),
-                        ExecGrant::Free => _ = exec_for.insert(file.to_owned(), json!(true)),
-                    }
-                    if g.trust {
-                        trusted_for.insert(file.to_owned(), json!(true));
-                    }
-                    if g.wake {
-                        wake_for.insert(file.to_owned(), json!(true));
-                    }
+                let by_file = |value: Json| -> Json {
+                    Json::Object(
+                        found
+                            .extensions
+                            .iter()
+                            .filter_map(Json::as_str)
+                            .map(|file| (file.to_owned(), value.clone()))
+                            .collect(),
+                    )
+                };
+                // `own-extension`: a pi tool's own calls to other tools
+                // (`ctx.executeTool`) reach only its extension's tools, so
+                // allowing it does not allow the others' (design §2).
+                let mut config = json!({
+                    "extensions": found.extensions,
+                    "cwd": cwd,
+                    "name": plugin.name,
+                    "nestedCalls": "own-extension",
+                });
+                match g.exec {
+                    ExecGrant::Off => {}
+                    ExecGrant::Gate => config["execFor"] = by_file(json!("gate")),
+                    ExecGrant::Free => config["execFor"] = by_file(json!(true)),
                 }
-                extensions.extend(found.extensions);
+                if g.trust {
+                    config["projectTrustedFor"] = by_file(json!(true));
+                }
+                if g.wake {
+                    config["wakeFor"] = by_file(json!(true));
+                }
+                // One model for every extension (the manifest's one rule).
+                if manifest.pi_model() {
+                    config["model"] = super::host::model_info(manifest);
+                }
+                plan.pi_plugins.push((plugin.name.clone(), config));
                 plan.notes.extend(found.notes);
             }
             PluginKind::Dsh(source) => {
@@ -515,55 +533,6 @@ pub(crate) fn plan(
                 }
                 plan.rows.push(row);
             }
-        }
-    }
-    if !extensions.is_empty() {
-        let pi = layout.adapters.join("pi");
-        plan.pi = true;
-        plan.handlers.push(plan.pi_handler.clone());
-        // `own-extension`: a pi tool's own calls to other tools
-        // (`ctx.executeTool`) reach only its extension's tools, so allowing
-        // it does not allow the others' (design §2).
-        let mut config = json!({
-            "extensions": extensions,
-            "cwd": cwd,
-            "name": plan.pi_handler,
-            "nestedCalls": "own-extension",
-        });
-        let gated = exec_for.values().any(|g| g == "gate");
-        let waking = !wake_for.is_empty();
-        for (key, map) in [
-            ("execFor", exec_for),
-            ("projectTrustedFor", trusted_for),
-            ("wakeFor", wake_for),
-        ] {
-            if !map.is_empty() {
-                config[key] = Json::Object(map);
-            }
-        }
-        // One model for every extension (the manifest's one rule).
-        if manifest.pi_model() {
-            config["model"] = super::host::model_info(manifest);
-        }
-        plan.rows.push(
-            Row::new("pi", pi.join("pi-extensions-adapter.ts").display())
-                .runtime("pi")
-                .config(config),
-        );
-        plan.rows
-            .push(Row::new("pi-host-ui", pi.join("host-ui.ts").display()).runtime("pi"));
-        // The host services the adapter looks up, re-provided in its runtime
-        // (rutis shows a host service only to a plugin injecting it): only
-        // when a grant uses one.
-        if gated {
-            plan.rows.push(
-                Row::new(PI_HOST_APPROVAL, pi.join("host-approval.ts").display()).runtime("pi"),
-            );
-        }
-        if waking {
-            plan.rows.push(
-                Row::new(PI_HOST_SESSION, pi.join("host-session.ts").display()).runtime("pi"),
-            );
         }
     }
     if dsh_rows.is_empty() {
@@ -1151,7 +1120,8 @@ mod tests {
         std::fs::write(dir.path().join("pi.ts"), "").unwrap();
         std::fs::write(dir.path().join("dsh.ts"), "").unwrap();
         let none = plan_of(dir.path(), "").unwrap();
-        assert!(!none.pi && !none.dsh && none.rutis.is_empty() && none.rows.is_empty());
+        assert!(none.pi_plugins.is_empty() && !none.dsh && none.rutis.is_empty());
+        assert!(none.rows.is_empty());
         assert!(none.handlers.is_empty() && none.notes.is_empty());
         // A plugin named like yobuild's own rows does not replace them.
         let plan = plan_of(
@@ -1159,12 +1129,10 @@ mod tests {
             "[[plugin]]\nname = \"dsh\"\ndsh = \"./dsh.ts\"\nconfig = { a = 1 }\n[[plugin]]\nname = \"pi\"\npi = \"./pi.ts\"\n",
         )
         .unwrap();
-        assert!(plan.pi && plan.dsh && plan.rutis.is_empty());
-        // The adapters' handler names: their usual ones, made unguessable.
-        assert_eq!(
-            plan.handlers,
-            [plan.pi_handler.clone(), plan.dsh_handler.clone()]
-        );
+        assert!(plan.pi_plugins.len() == 1 && plan.dsh && plan.rutis.is_empty());
+        // The DSH adapter's handler name: its usual one, made unguessable
+        // (a pi plugin is a process of its own: no handler to wait for).
+        assert_eq!(plan.handlers, std::slice::from_ref(&plan.dsh_handler));
         assert!(
             plan.pi_handler.starts_with("pi-extensions-")
                 && plan.dsh_handler.starts_with("dsh-tools-")
@@ -1172,7 +1140,7 @@ mod tests {
         let again = plan_of(dir.path(), "").unwrap();
         assert_ne!(again.pi_handler, plan.pi_handler);
         let ids: Vec<&str> = plan.rows.iter().map(Row::id).collect();
-        assert!(ids.contains(&"plugin:dsh") && ids.contains(&"dsh") && ids.contains(&"pi"));
+        assert!(ids.contains(&"plugin:dsh") && ids.contains(&"dsh") && !ids.contains(&"pi"));
         let own = plan.rows.iter().find(|r| r.id() == "plugin:dsh").unwrap();
         assert_eq!(own.config_json(), &json!({ "a": 1 }));
         let notes = plan_of(dir.path(), "[dsh]\nhost_services = true\n")
@@ -1498,7 +1466,7 @@ mod tests {
             )),
             "{e}"
         );
-        assert!(!plan.pi && !plan.dsh);
+        assert!(plan.pi_plugins.is_empty() && !plan.dsh);
         assert_eq!(plan.rows.len(), 1);
         assert_eq!(plan.rows[0].id(), "plugin:p");
         assert_eq!(plan.rows[0].config_json(), &json!({ "a": 1 }));
@@ -1615,16 +1583,10 @@ mod tests {
             std::fs::write(dir.path().join(f), "").unwrap();
         }
         let file = |f: &str| dir.path().join(f).display().to_string();
-        let pi = |plan: &Plan| -> Json {
-            plan.rows
-                .iter()
-                .find(|r| r.id() == "pi")
-                .unwrap()
-                .config_json()
-                .clone()
+        let pi = |plan: &Plan, name: &str| -> Json {
+            let found = plan.pi_plugins.iter().find(|(n, _)| n == name);
+            found.unwrap().1.clone()
         };
-        let ids =
-            |plan: &Plan| -> Vec<String> { plan.rows.iter().map(|r| r.id().to_owned()).collect() };
         let plan = plan_of(
             dir.path(),
             "[[plugin]]\npi = \"./a.ts\"\ngrants = { exec = \"gate\", wake = true }\n\
@@ -1632,19 +1594,21 @@ mod tests {
              [[plugin]]\npi = \"./c.ts\"\n",
         )
         .unwrap();
-        let config = pi(&plan);
-        assert_eq!(
-            config["execFor"],
-            json!({ file("a.ts"): "gate", file("b.ts"): true })
-        );
-        assert_eq!(config["projectTrustedFor"], json!({ file("b.ts"): true }));
-        assert_eq!(config["wakeFor"], json!({ file("a.ts"): true }));
-        assert!(config.get("model").is_none(), "{config}");
-        let ids_ = ids(&plan);
-        assert!(
-            ids_.contains(&PI_HOST_APPROVAL.to_owned())
-                && ids_.contains(&PI_HOST_SESSION.to_owned())
-        );
+        // Each plugin its own process, with its own settings: no `pi` row.
+        assert!(plan.rows.is_empty());
+        let (a, b, c) = (pi(&plan, "a"), pi(&plan, "b"), pi(&plan, "c"));
+        assert_eq!(a["extensions"], json!([file("a.ts")]));
+        assert_eq!(a["name"], "a");
+        assert_eq!(a["nestedCalls"], "own-extension");
+        assert_eq!(a["execFor"], json!({ file("a.ts"): "gate" }));
+        assert_eq!(a["wakeFor"], json!({ file("a.ts"): true }));
+        assert!(a.get("projectTrustedFor").is_none(), "{a}");
+        assert_eq!(b["execFor"], json!({ file("b.ts"): true }));
+        assert_eq!(b["projectTrustedFor"], json!({ file("b.ts"): true }));
+        assert!(b.get("wakeFor").is_none(), "{b}");
+        for key in ["execFor", "projectTrustedFor", "wakeFor", "model"] {
+            assert!(c.get(key).is_none(), "{key}: {c}");
+        }
         // `model` on all: the manifest's model, for every extension.
         let plan = plan_of(
             dir.path(),
@@ -1653,31 +1617,8 @@ mod tests {
         )
         .unwrap();
         let m = manifest(dir.path(), "");
-        assert_eq!(pi(&plan)["model"], crate::run::host::model_info(&m));
-        // The re-providing rows only for what uses them.
-        for (grants, approval, session) in [
-            ("", false, false),
-            ("exec = \"free\"", false, false),
-            ("exec = \"gate\"", true, false),
-            ("wake = true", false, true),
-        ] {
-            let plan = plan_of(
-                dir.path(),
-                &format!("[[plugin]]\npi = \"./a.ts\"\ngrants = {{ {grants} }}\n"),
-            )
-            .unwrap();
-            let ids = ids(&plan);
-            assert_eq!(
-                ids.contains(&PI_HOST_APPROVAL.to_owned()),
-                approval,
-                "{grants}: {ids:?}"
-            );
-            assert_eq!(
-                ids.contains(&PI_HOST_SESSION.to_owned()),
-                session,
-                "{grants}: {ids:?}"
-            );
-        }
+        assert_eq!(pi(&plan, "a")["model"], crate::run::host::model_info(&m));
+        assert_eq!(pi(&plan, "b")["model"], crate::run::host::model_info(&m));
         // One file, one plugin.
         let e = plan_of(
             dir.path(),

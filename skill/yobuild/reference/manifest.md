@@ -242,8 +242,9 @@ And optionally:
   are left in its runtime's environment (below, **The environment**) —
   names, or a prefix (at least two characters — letters, digits or `_` —
   then `_*`), each once, and the same on every pi plugin or none, every
-  DSH plugin or none, every rutis plugin of one package or none (they
-  share one runtime). A
+  DSH plugin or none, every rutis plugin of one package or none (DSH
+  plugins, and one package's rutis plugins, share a runtime; pi plugins
+  each run as a process of their own, and take one rule for now). A
   credential yoagent reads (and the agent's `api_key_env`) and what loads
   code (`NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `DYLD_*`) pass only by
   their full name: a prefix that would match one is refused. It starts no
@@ -286,7 +287,7 @@ the person has exported is left out: every credential yoagent reads
 `API_KEY`, the agent's `api_key_env`), so a plugin cannot call a model
 outside the run's budget, and every other secret or setting
 (`GITHUB_TOKEN`, `TAVILY_API_KEY`, `AWS_PROFILE`, a plugin's own
-`PI_LENS_*` settings, `NODE_OPTIONS`). `check`'s pi and DSH plugins
+`PI_LENS_*` settings, `NODE_OPTIONS`). `check`'s DSH plugins
 probed alone get what is left out set empty instead. `check` and `run`
 say how many variables set here are left out, naming the credentials
 among them (`check`'s agent note, `run`'s Info notice); `check --json`

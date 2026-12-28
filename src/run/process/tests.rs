@@ -3,8 +3,18 @@ use super::*;
 #[test]
 fn the_built_in_sdk_is_the_repositorys() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk");
+    let builder = Path::new(env!("CARGO_MANIFEST_DIR")).join("builder");
     for (path, bytes) in SDK_FILES {
-        assert_eq!(std::fs::read(repo.join(path)).unwrap(), *bytes, "{path}");
+        // The pi builder's host is `builder/pi/`'s.
+        let from = match path.starts_with("pi/") {
+            true => builder.join(path),
+            false => repo.join(path),
+        };
+        assert_eq!(std::fs::read(from).unwrap(), *bytes, "{path}");
+    }
+    for entry in std::fs::read_dir(builder.join("pi")).unwrap() {
+        let path = format!("pi/{}", entry.unwrap().file_name().to_str().unwrap());
+        assert!(SDK_FILES.iter().any(|(p, _)| *p == path), "{path}");
     }
     // Every file there is built in (the README and LICENSE aside).
     for folder in ["node", "python"] {

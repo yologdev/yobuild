@@ -699,11 +699,11 @@ fn holds_all(
         (n.starts_with("its code reads `") && n.contains("`, which is set here"))
             || n.contains(" hold(s) a password, ")
     };
-    // `check`'s probe alone is said only with a pi or DSH plugin.
+    // `check`'s probe alone is said only with a DSH plugin.
     let probed = parsed
         .plugins
         .iter()
-        .any(|p| matches!(p.kind, PluginKind::Pi(_) | PluginKind::Dsh(_)));
+        .any(|p| matches!(p.kind, PluginKind::Dsh(_)));
     for notes in entries
         .iter()
         .chain([&report["agent"]])
@@ -1049,7 +1049,7 @@ fn project_notebook() {
                 refused: None,
                 block: &[
                     "[[plugin]]\nname = \"pi-memory\"\npi   = \"pi-memory@",
-                    "In agent.toml a pi package runs with the other pi plugins",
+                    "In agent.toml a pi package runs as a plugin of its own",
                 ],
                 offers: &["memory_read", "memory_write"],
                 home: &[(

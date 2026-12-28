@@ -248,13 +248,14 @@ pub(crate) fn kept_text(kept: &[Kept], files: &Files) -> String {
         if !kept.iter().any(|k| k.kind == kind) {
             continue;
         }
-        let (plugins, set) = match kind {
-            ExtendKind::Pi => ("pi plugins", "pi"),
-            ExtendKind::Dsh => ("DSH plugins", "dsh"),
+        // (A pi plugin is a process of its own: design §19, step D.)
+        let how = match kind {
+            ExtendKind::Pi => "as a plugin of its own",
+            ExtendKind::Dsh => "with the other DSH plugins, in the `dsh` runtime",
             ExtendKind::Mcp | ExtendKind::Remote => continue,
         };
         text.push_str(&format!(
-            "\nIn {} a {} runs with the other {plugins}, in the `{set}` runtime, its hooks too, its tools under their own names",
+            "\nIn {} a {} runs {how}, its hooks too, its tools under their own names",
             files.manifest,
             kind.label()
         ));

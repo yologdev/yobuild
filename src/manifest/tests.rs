@@ -1537,7 +1537,7 @@ fn env_names_variables_the_same_on_every_plugin_of_a_runtime() {
             plugin("pi", "a.ts", "env = [\"API_KEY\"]"),
             plugin("pi", "b.ts", "trust = true")
         )),
-        "9:10: every pi extension runs in one runtime, whose environment is theirs together: give each pi plugin the same `env` grant or none (`a` has API_KEY, `b` none)"
+        "9:10: every pi plugin gets the same environment: give each pi plugin the same `env` grant or none (`a` has API_KEY, `b` none)"
     );
     // One DSH runtime and host: the same grants on each; `env` alone
     // starts no DSH host.
