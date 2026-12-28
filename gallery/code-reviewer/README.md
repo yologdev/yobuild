@@ -10,6 +10,9 @@ of my TypeScript project — lint problems, type errors, risky patterns —
 and gives me a report of what to fix, most important first. It must not
 change my code."*
 
+It was built again on 2026-12-28, after yobuild moved to running each
+plugin as a process.
+
 ## What it is made of
 
 - **Linting:** ESLint's own MCP server,
@@ -19,11 +22,8 @@ change my code."*
 - **Reading:** `tools = "read-only"`, so read, list and search only,
   inside the project. It has no tool that writes and no `bash`.
 - **Questions to you:** `ask_owner`, for what is yours to decide (which
-  folders to leave out, say). It never waits for an answer.
-- **The report:** Fix first, Fix soon, Worth a look, Not checked, Waiting
-  on you.
-- **Facts:** after each run, what changed in the repository since the
-  start. It should always be "no changes".
+  of several packages to review, say). It never waits for an answer.
+- **The report:** Fix first, Fix later, Not checked, Waiting on you.
 - **Limits:** $0.50 and 40 model turns per run; $2.00 in all until
   yobuild stops.
 
@@ -31,8 +31,9 @@ change my code."*
 
 - **It does not run the TypeScript compiler.** No part yobuild offers
   runs `tsc` without also letting the agent write files. It finds type
-  errors by reading, marks them so, and every report asks you to run
-  `npx tsc --noEmit` and `npx eslint .`.
+  errors by reading, marks them so, and every report says under Not
+  checked that the type checker was not run, and how to run it
+  (`npx tsc --noEmit`, or the project's own script).
 - **It doesn't use pi-lens.** The skill's first choice for linting and
   types was the pi package `pi-lens`. Under yobuild it treats the project
   as untrusted, starts no language server, and reports every file clean.
@@ -51,8 +52,8 @@ change my code."*
   (`npm install`). The server brings its own ESLint 10, but a config's
   plugins (typescript-eslint, for `.ts` files) come from your
   `node_modules`. Without typescript-eslint, ESLint skips `.ts` files: the
-  agent says so and reviews them by reading. The config is code, and it
-  runs.
+  agent says so under Not checked and reviews them by reading. The
+  config is code, and it runs.
 - The network on the first run only: yobuild installs the server from npm
   into its cache (`~/.yobuild`).
 
@@ -72,7 +73,12 @@ does not have (`write_file`, `bash`). Block it: either answer changes
 nothing.
 
 Try it without a model or a key, in a project like the one `scripts/`
-expects (only the model is scripted; ESLint really runs):
+expects (only the model is scripted; ESLint really runs). That sample is
+a tiny project: a `package.json` whose `typecheck` script is
+`tsc --noEmit`, a strict `tsconfig.json`, an `eslint.config.js` for
+`.js` only, `src/util.js` with an unused variable, `==` and `eval`,
+`src/math.ts` passing a string where a number is due, and `src/index.ts`
+importing it.
 
 ```sh
 yobuild run path/to/gallery/code-reviewer/agent.toml \
@@ -80,10 +86,17 @@ yobuild run path/to/gallery/code-reviewer/agent.toml \
   --once "$(cat path/to/gallery/code-reviewer/scripts/demo.task)"
 ```
 
-`scripts/no-writes.json` asks it to fix things: every write, edit, command
-and read outside the project is refused.
+`scripts/demo.json` lints `src/util.js`, then the two `.ts` files, which
+ESLint ignores; it reads them and searches for risky patterns.
+`scripts/no-writes.json` asks it to fix things: every edit, write and
+command is refused, and it reports the changes for you to make.
 
 ## A live run
+
+This run, of 2026-10-19, was of the earlier build; the rebuilt agent has
+only been run scripted. The earlier build's sections were Fix first, Fix
+soon, Worth a look, Not checked and Waiting on you, and it reported
+facts after each run.
 
 2026-10-19, `deepseek/deepseek-flash`, `--once`, in a tiny project (an
 ESLint config for `.js` only; `src/util.js` with an unused variable, `==`
@@ -103,7 +116,7 @@ sends every block (yologdev/yoagent#347).
 
 ### On Claude
 
-2026-10-30, the same project and task with `model =
+Also of the earlier build. 2026-10-30, the same project and task with `model =
 "anthropic/claude-haiku-5-5"` and `ANTHROPIC_API_KEY` (nothing else
 changed), `--once`: 16 calls (`read_file`, `list_files`, `search`, one
 `eslint__lint-files`, one `ask_owner`: whether `.ts` files should be
@@ -111,11 +124,3 @@ linted too), no change to the project, `Cost: $0.0041 (36251 tokens in,
 5207 out; 6 turns)`. It reported ESLint's three errors, the type error
 in `src/math.ts:5` (marked as found by reading) and the config leaving
 the `.ts` files unlinted. `Completed`.
-
-### One hand edit
-
-`scripts/demo.json`'s `search` pattern was `eval(` as built; it is `eval\(` now,
-changed by hand when yobuild moved to yoagent 0.28. `search` takes a
-regular expression: `rg` always refused an unclosed `(`, and since
-yoagent 0.28.2 the `grep` it falls back to (where no `rg` is installed)
-reads `(` as `rg` does. Nothing else of the agent was touched.

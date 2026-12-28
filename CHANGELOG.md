@@ -17,7 +17,7 @@ its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
   from "yoagent-plugin"`) and name it `plugin = "./file"`, without
   `runtime` — one file, no npm package of its own, nothing to install
   (the guide's "Plugins and servers"; the gallery's `release-notes`
-  agent was moved this way). `rutis = "yobuild:todo-plan"` and
+  agent's tool is one, built again through the skill). `rutis = "yobuild:todo-plan"` and
   `"yobuild:search-links"` work as before.
 - **Breaking, for the library:** `yobuild::run::run(options)` takes no
   rutis root; `yobuild::frontend::host` no longer has `PluginHost`, and

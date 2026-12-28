@@ -1,24 +1,17 @@
 [
+  { "tools": [{ "name": "list_files", "arguments": { "path": "." }, "expect": ["eslint.config.js", "src/math.ts", "src/util.js"] }] },
   { "tools": [
-      { "name": "read_file", "arguments": { "path": "package.json" } },
-      { "name": "read_file", "arguments": { "path": "tsconfig.json" } },
-      { "name": "list_files", "arguments": { "path": "." } }
+    { "name": "read_file", "arguments": { "path": "package.json" }, "expect": "tsc --noEmit" },
+    { "name": "read_file", "arguments": { "path": "tsconfig.json" }, "expect": "strict" },
+    { "name": "read_file", "arguments": { "path": "eslint.config.js" }, "expect": ["**/*.js", "no-eval"] }
   ] },
+  { "tools": [{ "name": "eslint__lint-files", "arguments": { "filePaths": ["{cwd}/src/util.js"] }, "expect": ["no-unused-vars", "eqeqeq", "no-eval"] }] },
+  { "tools": [{ "name": "eslint__lint-files", "arguments": { "filePaths": ["{cwd}/src/index.ts", "{cwd}/src/math.ts"] }, "expect": "File ignored because no matching configuration was supplied" }] },
   { "tools": [
-      { "name": "read_file", "arguments": { "path": "eslint.config.js" } },
-      { "name": "list_files", "arguments": { "path": "src" } }
+    { "name": "read_file", "arguments": { "path": "src/index.ts" }, "expect": "./math" },
+    { "name": "read_file", "arguments": { "path": "src/math.ts" }, "expect": "add(1, \"2\")" },
+    { "name": "read_file", "arguments": { "path": "src/util.js" }, "expect": "eval(" }
   ] },
-  { "tools": [
-      { "name": "eslint__lint-files", "arguments": { "filePaths": ["{cwd}/src/util.js", "{cwd}/src/math.ts", "{cwd}/src/index.ts"] } }
-  ] },
-  { "tools": [
-      { "name": "read_file", "arguments": { "path": "src/math.ts" } },
-      { "name": "read_file", "arguments": { "path": "src/index.ts" } },
-      { "name": "search", "arguments": { "pattern": "eval\\(" } },
-      { "name": "search", "arguments": { "pattern": ": any" } }
-  ] },
-  { "tools": [
-      { "name": "ask_owner", "arguments": { "question": "Should the review also cover generated or vendored folders, if any turn up?", "why": "Findings there are usually not yours to fix.", "options": ["Yes, include them", "No, skip them"] } }
-  ] },
-  { "text": "## Fix first\n- src/math.ts:5 — `add(1, \"2\")` passes a string where `number` is expected (found by reading, not by the compiler). Fix: pass `2`.\n- src/util.js:4 — `eval` (ESLint `no-eval`). Fix: return the string directly.\n\n## Fix soon\n- src/util.js:2 — `unused` is never used (ESLint `no-unused-vars`). Fix: remove it.\n\n## Worth a look\n- src/util.js:3 — `== null` is deliberate here but the config's `eqeqeq` may flag it; decide on `eqeqeq: [\"error\", \"always\", { null: \"ignore\" }]`.\n\n## Not checked\n- `npx tsc --noEmit` and the full `npx eslint .` were not run: run them. The ESLint config covers only `.js`, so the `.ts` files were reviewed by reading.\n\n## Waiting on you\n- #1: include generated or vendored folders?" }
+  { "tools": [{ "name": "search", "arguments": { "pattern": "eval\\(|new Function|@ts-ignore|eslint-disable|as any", "path": "src" }, "expect": "util.js" }] },
+  { "text": "## Fix first\n1. `src/math.ts:5` — type error (found by reading; the type checker was not run): `add(1, \"2\")` passes a string where `b: number` is declared, so `tsc --noEmit` fails and, run as is, `total` would be the string \"12\". Change it to `add(1, 2)`.\n2. `src/util.js:4` — `eval(\"'empty'\")` (ESLint `no-eval`): `eval` runs text as code, the riskiest pattern here, and it is not needed. Write `return \"empty\";`.\n3. `src/util.js:3` — `value == null` (ESLint `eqeqeq`): the loose comparison also matches `undefined`. If that is meant, write `value === null || value === undefined`; else `value === null`.\n\n## Fix later\n- `src/util.js:2` — `unused` is assigned and never used (ESLint `no-unused-vars`): delete the line.\n- `eslint.config.js` covers only `**/*.js`: the TypeScript files are not linted at all. Add typescript-eslint and a `**/*.ts` block.\n- `src/util.js` is plain JavaScript in a TypeScript project, outside the type checker: rename it to `util.ts` and type `value`.\n\n## Not checked\n- The type checker was not run (I cannot run commands): run `npm run typecheck` (`tsc --noEmit`) to confirm the error in `src/math.ts` and find any I missed.\n- `src/index.ts` and `src/math.ts` were not linted: ESLint ignored them (\"File ignored because no matching configuration was supplied\"). I read them instead.\n- No tests were run; the project has none.\n\n## Waiting on you\nNothing." }
 ]

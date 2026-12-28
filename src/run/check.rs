@@ -613,6 +613,8 @@ impl Report {
             }
             if let Some(handlers) = &entry.handlers {
                 match handlers.is_empty() {
+                    // A process plugin with tools and no hook: its tools are said above.
+                    true if !entry.tools.is_empty() => {}
                     true => out.push_str("  handlers: none (it offers no tool)\n"),
                     false => out.push_str(&format!("  handlers: {}\n", handlers.join(", "))),
                 }

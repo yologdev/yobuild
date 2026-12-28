@@ -138,7 +138,7 @@ pub const BUILTIN: &[Builtin] = &[
         files: gallery!(
             unlocked "release-notes",
             ["demo", "notag", "offhead", "refusals"],
-            ["plugins/git-history.ts"]
+            ["plugins/git-history.mjs"]
         ),
     },
     Builtin {

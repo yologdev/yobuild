@@ -20,26 +20,28 @@ yobuild lists reads git history in an agent that may not write. So the
 coding agent wrote one small plugin for it, and that plugin is the
 whole of its custom code.
 
+It was built again on 2026-12-28, after yobuild moved to running each
+plugin as a process: the plugin is now written with yobuild's plugin
+SDK from the start.
+
 ## What it is made of
 
-- **Its tool:** `plugins/git-history.ts`, a yoagent plugin: one file,
-  started as a process of its own (`plugin = "./plugins/git-history.ts"`),
-  with no package to install. (It was built as a rutis plugin; when
-  yobuild 0.4 stopped loading those, its last lines — how it registers
-  its tool — were moved by hand to yobuild's plugin SDK, and the
-  manifest's two lines with them. What the tool does was not touched.) It offers
+- **Its tool:** `plugins/git-history.mjs`, a yoagent plugin: one file,
+  started as a process of its own (`plugin = "./plugins/git-history.mjs"`),
+  with no package to install. It offers
   one tool, allowed: `release_commits`. It returns the commits after the
-  highest `vX.Y.Z` tag in HEAD's history, or after the tag you name,
-  newest first, each with its subject, body and changed files.
+  highest `vX.Y.Z` tag in HEAD's history, or after the tag you name as
+  `since`, newest first, each with its short hash, date, subject, body
+  and changed files.
   - **What it says, not just what it found:** a tag that does not exist,
     or is not in HEAD's history, is an error. It lists the tags it left
     out (`1.0`, `beta`, a tag on another branch). It warns on a shallow
     clone. It says when it cut the list: 300 commits, 20 files a commit,
-    50 KB in all.
+    2,000 characters of a commit's message, 50 KB in all.
   - **How it runs git:** with fixed arguments and only commands that read.
     It uses no lock file, and the repository's own config is kept from
-    running programs (signatures, fsmonitor, external diffs) or changing
-    the output.
+    running programs (hooks, fsmonitor, external diffs) or changing
+    the output (signatures, columns).
   - **Its grant:** `workspace`, which gives it the folder yobuild runs in.
 - **Reading:** `tools = "read-only"`: read, list and search only, inside
   the project. It has no `bash` and no tool that writes.
@@ -56,7 +58,7 @@ whole of its custom code.
   message and the files it touched, and the files as they are now.
 - **Its plugin is your code, not a sandbox.** yobuild's gate judges the
   agent's tool calls, not what a plugin runs. This one runs only the git
-  commands written in it. Read `plugins/git-history.ts` before you change
+  commands written in it. Read `plugins/git-history.mjs` before you change
   it.
 
 ## What it needs
@@ -93,12 +95,19 @@ The other reply files show the rest, each on that history changed a
 little:
 - `notag.json`: no version tag yet (only `beta`). The notes cover every
   commit, as a first release.
-- `offhead.json`: a `1.0` tag and a `v0.3.0` on another branch, each left
-  out and said. Asking for `v0.3.0` is refused.
+- `offhead.json`: a `1.0` tag and a `v0.3.0` outside HEAD's history,
+  each left out and said. The notes start from `v0.2.0`.
 - `refusals.json`: a `since` of `--output=/tmp/x` and an unknown argument
-  are refused, and so is a tag that does not exist; then `v0.1.0` works.
+  (`until`) are refused, and so is a tag that does not exist (`v9.9.9`);
+  then `v0.1.0` works.
 
 ## A live run
+
+This run, of 2026-10-30, was of the earlier build; the rebuilt agent has
+only been run scripted. The earlier build's draft gave each entry its
+hash; the rebuilt one's prompt keeps hashes out of the draft. The
+sample's files changed a little too, and so its hashes
+(`scripts/demo.json` names the docs commit `07c38ac`).
 
 2026-10-30, `deepseek/deepseek-flash`, `--once`, in the sample repository
 the tests make, from a copy made with `yobuild new --from release-notes`

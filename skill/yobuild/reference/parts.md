@@ -193,7 +193,9 @@ allow  = ["git_log"]               # it only reads: let it run without asking
 ```
 
 - **Its arguments come from the model.** Check each one's type and shape
-  before you use it. Never pass one to a shell. Give a program fixed
+  before you use it: nothing checks a call against `parameters` before
+  `execute` (`additionalProperties: false` tells the model, it refuses
+  nothing), so refuse a key you do not know yourself. Never pass one to a shell. Give a program fixed
   arguments, with a value never in an option's place: a `since` of
   `--output=/tmp/x` must be refused, not handed to `git`.
 - **It is the person's code.** The gate does not judge what the plugin
@@ -207,7 +209,11 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     `warning:`.
   - **Exit codes:** read an exit code with the output it comes with.
     `git rev-parse --verify -q HEAD` means "no commit yet" only when it
-    exits 1 with nothing on stderr.
+    exits 1 with nothing on stderr. `promisify(execFile)`, as in the
+    example, rejects on any exit but 0: where an exit code is an
+    answer, call `execFile` with a callback and take `error.code` (a
+    number: the exit code; anything else: it did not run), `stdout` and
+    `stderr` from it.
   - **Size:** cap what a call returns (say 50 KB, and so many files per
     item), and say when it was cut.
   - **Parsing:** check each record has the fields you expect. A commit
@@ -235,6 +241,12 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     before reading `<ref>..HEAD`.
   - **Names you filter out:** a tag that does not match your pattern
     (`1.2.3`, `v2.0.0-rc.1`) is not "no tag". List those left out.
+  - **Listing tags:** `git for-each-ref --format='%(refname:strip=2)%00'
+    refs/tags` (with `--merged HEAD`: only those in HEAD's history).
+    Each record ends with the NUL and then a newline: take the newline
+    off before you drop empty names. Say which you mean by "the last
+    version": the highest by number among those in HEAD's history, or
+    the nearest.
 - **Trying it:**
   - `check --json` lists its tools and their kinds.
   - A scripted reply file `expect`s its results (`scripted.md`).
@@ -244,7 +256,14 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     `expect`s hold for its own sample only.
   - **A reply file for refusals:** calls meant to fail, such as a bad
     argument (`--output=/tmp/x` where a name goes) or a name that does
-    not exist. It `expect`s each error, to show the refusals hold.
+    not exist. It `expect`s each error, to show the refusals hold: an
+    `expect` is checked against an error's text too, and the call still
+    prints `✗ <the tool's error>`.
+  - `--once` shows `✓` or a missed `expect`'s first line, never a whole
+    result. To read one while you write the tool, call its `execute`
+    from a small script of your own that stands in for `yoagent-plugin`
+    (a `definePlugin` that keeps what it is given), outside the agent's
+    folder, and delete it after.
 
 
 ## MCP servers (`[[mcp]]`)
@@ -377,7 +396,7 @@ with `url` and, for a credential, `headers` naming its variable, or
 signed in each session once the page or the terminal UI is open.
 
 - Context7 (`io.github.upstash/context7` at
-  `https://mcp.context7.com/mcp`, checked 2026-10-30): up-to-date
+  `https://mcp.context7.com/mcp`, checked 2026-12-28): up-to-date
   documentation for libraries, without a key
   (its `Authorization` header is optional: answer the variable question
   with nothing; with a key, more requests a day). Search it as
@@ -386,18 +405,30 @@ signed in each session once the page or the terminal UI is open.
   need a key) — the prompt names `io.github.upstash/context7` as the one
   to take. Its tools: `resolve-library-id {"libraryName": "<name, as the
   library spells it: Next.js>", "query": "<what the person asks>"}`
-  (both required; its result lists libraries as `Context7-compatible
-  library ID: /org/project`, best match first, each with a line
-  `Versions: v5.1.0, …` — Express is `/expressjs/express`), then
-  `query-docs {"libraryId": "/org/project" or "/org/project/<version>"
-  (the version as that line spells it: `/expressjs/express/v5.1.0`),
-  "query": "<one concept>", "language": "<optional: TypeScript, Python,
-  …>"}` (the docs' text and code snippets; for Express 5's async errors
-  it begins `### Express Router Promise Support`). Call
+  (both required; its result lists libraries, each with a line
+  `Context7-compatible library ID: /org/project` — Express's own
+  repository is `/expressjs/express`, listed beside sites about it such
+  as `/websites/expressjs`, in an order that changes; it lists no
+  versions), then
+  `query-docs {"libraryId": "/org/project", "query": "<one concept>",
+  "version": "<optional: the version the project uses, as written
+  there: 5.1.0, ^5.1.0 or 5>", "language": "<optional: TypeScript,
+  Python, …>"}` (the docs' text and code snippets, of that version or
+  the closest it has; for Express 5's async errors it holds
+  `Promise` and `next(err)`; each snippet's `Source:` line names where
+  it is from, the version in its path —
+  `…/expressjs/express/blob/v5.1.0/…` — which is how to tell the
+  version served). The version goes in `version`, not on
+  the id. Its tools' own descriptions ask for at most 3 calls of each
+  per question: say so in the prompt. Call
   `resolve-library-id` first: the id comes from its result, unless the
   person gives one. A library's id is the same from run to run, so a
-  reply file may write it; Context7 can still change what it lists any
-  day, as a third party's server may. Each call sends the query to
+  reply file may write it. Context7 changes what its results look like
+  — it listed versions in October 2026 and no longer does, and its
+  first heading for one query differs from day to day — so a reply
+  file's `expect` for it names only what the answer cannot do without
+  (the library's id; a word of the subject, `Promise`), never a
+  version, a heading or the first line. Each call sends the query to
   Context7: the prompt keeps the person's private code and secrets out
   of it.
 - Which kinds to list in `[extend] kinds`: the one this list documents

@@ -385,7 +385,7 @@ A worked example: the gallery's release-notes agent, run at 2:00 each
 night on a project.
 
 ```sh
-yobuild new ~/agents/release-notes --from release-notes   # then the npm ci line it prints
+yobuild new ~/agents/release-notes --from release-notes
 cd ~/projects/shop && yobuild check ~/agents/release-notes/agent.toml   # once, by hand
 ```
 

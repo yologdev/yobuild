@@ -184,12 +184,18 @@ it starts a new one (`--resume` would continue it), and stderr ends with
 `find_plugin`'s candidates come from the live sources and change: give
 its call an `expect` that holds as they do — the package's name, never a
 version, a count or a position — and give `load_plugin` no `version` (it
-takes the one offered). The next reply calls the loaded tools by
+takes the one offered) and no `expect` (its result is seen only on the
+page, and a miss there turns the load into an error). A search that
+finds nothing still prints `✓`: its result says so, and a `load_plugin`
+of a name it did not return is refused with no question asked, as
+`<name> is not among this session's candidates`. The next reply calls the loaded tools by
 `<name>__<tool>` (parts.md: the default `name`), with arguments their
 schema takes — `check` cannot list them, as the server is not known
 before the run; parts.md has those of the servers and packages listed
 there. To see them, and that the call and its `expect` hold, put it in a
-throwaway copy of the manifest at the version `find_plugin` offers (in a
+throwaway copy of the manifest at the version `find_plugin` offers (the
+newest release published `min_age_days` or more ago: `npm view <package>
+time --json` lists each version's date; `--once` does not show it) (in a
 folder of its own, outside the agent's) — a server as an `[[mcp]]`
 entry, a pi package as a `[[plugin]]` with `pi = "<package>@<version>"`,
 a DSH package with `dsh = "<package>@<version>"` (there a package's tools

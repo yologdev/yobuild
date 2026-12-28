@@ -15,6 +15,9 @@ code. Give me a report of what to fix, most important first. Show me what
 it does when it loads a linter, when it is pointed at a package it was
 not offered, and when I say no."*
 
+It was built again on 2026-12-28, after yobuild moved to running each
+plugin as a process.
+
 ## What it is made of
 
 - **Finding a linter:** `[extend]`. The agent gets two tools:
@@ -30,7 +33,7 @@ not offered, and when I say no."*
   every package the server brings with it.
 - **Reading:** `tools = "read-only"`: read, list and search only, inside
   the project. It has no tool that writes, and no `bash`.
-- **The report:** Fix first, Fix later, Tools loaded, Not checked.
+- **The report:** Must fix, Worth fixing, Linters loaded, Left unchecked.
 - **Limits:**
   - per run: $0.25 and 40 model turns;
   - in all: $1.00 until yobuild stops.
@@ -63,7 +66,7 @@ to add if you want it every time.
 
 - **It does not run the TypeScript compiler, the tests or any command.**
   Type errors come from reading, marked so. Its report lists
-  `npx tsc --noEmit` under Not checked.
+  `npx tsc --noEmit` under Left unchecked.
 - **It lints `.ts` files only if your ESLint config covers them.** That
   needs typescript-eslint installed in the project (`npm install`).
   Otherwise ESLint reports them as ignored, and the agent says so.
@@ -104,18 +107,20 @@ yobuild run path/to/gallery/self-extending-reviewer/agent.toml \
 ```
 
 - `scripts/demo.json`: Allow, Allow, then Allow for the lint call. ESLint
-  finds `no-eval`, `eqeqeq` and `no-unused-vars` in `src/util.js`.
+  finds `no-eval`, `eqeqeq` and `no-unused-vars` in `src/util.js`, and
+  answers "File ignored" for `src/math.ts`.
 - `scripts/blocked.json`: Block at the first question. Nothing of it
   runs: by then it was installed into yobuild's cache (its install
   scripts not run), which is how the question can say what its code
   reads.
-- `scripts/not-offered.json`: you ask for a package `find_plugin` did
-  not return. It is refused before anything installs, and no question
-  is put to you.
+- `scripts/not-offered.json`: you ask for a package, `acme-lint-mcp`,
+  that `find_plugin` does not return. It is refused before anything
+  installs, no question is put to you, and the agent loads nothing in
+  its place: it reviews by reading.
 
 yobuild's tests run all three this way, answering over the page's
-WebSocket, in a project like the one they expect: an `eslint.config.js`
-for `.js` files, `src/util.js` and `src/math.ts`. Their searches use the
+WebSocket, in a project like the one they expect: a `package.json`, an
+`eslint.config.js` for `.js` files, `src/util.js` and `src/math.ts`. Their searches use the
 live MCP registry and npm. npm's registry down fails the test (ESLint's
 server is found by npm's search and installed from npm; the MCP
 registry down alone gives a Warning), and the candidates change with
@@ -126,6 +131,10 @@ Under `--once`, every `load_plugin` call is refused alike ("not under
 --once"), so all three look the same there.
 
 ## A live run
+
+This run, of 2026-10-27, was of the earlier build; the rebuilt agent has
+only been run scripted. The earlier build's sections were Fix first, Fix
+later, Tools loaded and Not checked.
 
 2026-10-27, `deepseek/deepseek-flash`, on the page, in the project the
 tests use (an ESLint config for `.js` only, `src/util.js` and
@@ -157,11 +166,3 @@ One search failed on the day: `eval\(` as a pattern (`Search error:
 grep: parentheses not balanced`). Without ripgrep, yoagent's `search`
 falls back to `grep`, which reads `\(` as a group. The agent searched
 `eval` instead.
-
-### One hand edit
-
-`scripts/blocked.json`'s `search` pattern was `eval(` as built; it is `eval\(` now,
-changed by hand when yobuild moved to yoagent 0.28. `search` takes a
-regular expression: `rg` always refused an unclosed `(`, and since
-yoagent 0.28.2 the `grep` it falls back to (where no `rg` is installed)
-reads `(` as `rg` does. Nothing else of the agent was touched.

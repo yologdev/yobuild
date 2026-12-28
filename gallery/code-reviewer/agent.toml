@@ -1,31 +1,40 @@
-# A code-quality reviewer for a TypeScript project: reads the code, runs
-# the project's ESLint config through ESLint's MCP server, and reports what
-# to fix, most important first. It changes nothing: yoagent's tools are
-# read-only and ESLint's server only reports.
+# code-reviewer: reviews the code quality of a TypeScript project — lint
+# problems (the project's own ESLint config), type errors and risky
+# patterns it finds by reading — and reports what to fix, most important
+# first. It has no tool that writes: it cannot change the code.
 #
-#   cd path/to/your-project
-#   DEEPSEEK_API_KEY=… path/to/yobuild run path/to/code-reviewer/agent.toml
+# Run it from the project's folder (the agent works where `yobuild run`
+# starts), with this folder kept beside the project, not inside it:
+#
+#   cd path/to/project
+#   yobuild check path/to/agent/agent.toml                      # vet it
+#   yobuild run path/to/agent/agent.toml --scripted path/to/agent/scripts/demo.json --once "$(cat path/to/agent/scripts/demo.task)"
+#   DEEPSEEK_API_KEY=… yobuild run path/to/agent/agent.toml     # live, on the web page
+#
+# The reply files (scripts/demo.json, scripts/no-writes.json) read the
+# small sample project described in README.md.
 
 [agent]
 name   = "code-reviewer"
-model  = "deepseek/deepseek-flash"
+model  = "deepseek/deepseek-flash"   # needs DEEPSEEK_API_KEY
 prompt = "prompts/agent.md"
 
 [limits]
-max_turns          = 40
-budget_usd         = 0.5   # dollars per run; an answered question starts another run
-session_budget_usd = 2.0   # dollars across everything until yobuild stops
+budget_usd         = 0.50   # dollars per run
+session_budget_usd = 2.0    # dollars in all, until yobuild stops
+max_turns          = 40     # model turns per run
 
+# ESLint's own MCP server: it lints the files it is given with the
+# project's eslint.config.* and only reports.
 [[mcp]]
 name  = "eslint"
 npm   = "@eslint/mcp@0.3.15"
-allow = ["lint-files"]     # it only reports
+allow = ["lint-files"]      # reads and reports; nothing else of it runs unasked
 
 [builtins]
-tools     = "read-only"    # read, list, search: no writing, no bash
-ask_owner = true
-report    = ["Fix first", "Fix soon", "Worth a look", "Not checked", "Waiting on you"]
-facts     = true           # after each run: what changed in the repository (it should be nothing)
+tools     = "read-only"     # read, list and search only, inside the project: no bash, no writers
+ask_owner = true            # it may ask you, without waiting for the answer
+report    = ["Fix first", "Fix later", "Not checked", "Waiting on you"]
 
 [frontend]
-web = true
+web = true                  # the web page, at 127.0.0.1:8787
