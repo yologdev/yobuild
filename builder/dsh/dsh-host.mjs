@@ -119,11 +119,11 @@ const methods = (value) => {
 };
 // A line beginning `[dsh-host] ` is the DSH host's own (yobuild reads its
 // warnings): from any other row it is marked as a plugin's.
-const HOSTS = "[dsh-host]";
+const HOSTS = ["[dsh-host]", "[dsh] the row "];
 const logAs = (own) =>
   async function log_(level, message, context) {
     let text = String(message);
-    if (!own && text.startsWith(HOSTS)) text = `[dsh plugin] ${text}`;
+    if (!own && HOSTS.some((prefix) => text.startsWith(prefix))) text = `[dsh plugin] ${text}`;
     const line = [text, level, context?.run_id ? { runId: context.run_id } : undefined];
     if (early) early.push(line);
     else log(...line);
@@ -261,7 +261,7 @@ try {
       try {
         if (message.type !== "error" && message.type !== "warn") return;
         const level = message.type;
-        const text = `[dsh] ${message.name}: ${ctx.logger(message.name).constructor.format({ colors: 0 }, message)}`;
+        const text = `[dsh] cordis ${message.name}: ${ctx.logger(message.name).constructor.format({ colors: 0 }, message)}`;
         if (early) early.push([text, level, undefined]);
         else log(text, level);
       } catch {}
@@ -306,7 +306,9 @@ try {
       () => failed.fiber._error,
       (error) => error,
     );
-    throw new Error(`\`${failed.id}\` failed as it started: ${error?.message ?? error ?? "Cordis gives no reason"}`);
+    // (A row's own words never read as this host's `DSH_WAITING` list.)
+    const why = String(error?.message ?? error ?? "Cordis gives no reason").replaceAll("DSH_WAITING", "DSH-WAITING");
+    throw new Error(`\`${failed.id}\` failed as it started: ${why}`);
   }
   const slow = loaded.find((entry) => state(entry) === 1);
   if (slow) throw new Error(`\`${slow.id}\` was still starting after ${Math.round((Date.now() - begun) / 1000)} s`);
@@ -485,7 +487,14 @@ definePlugin({
     const all = [];
     const names = new Set();
     for (const { name: handlerName, handler } of [...handlers]) {
-      const specs = (await handler.tools?.({ ...run, signal: idle.signal })) ?? [];
+      // One handler's failure costs the run its tools, not every plugin's.
+      let specs;
+      try {
+        specs = (await handler.tools?.({ ...run, signal: idle.signal })) ?? [];
+      } catch (error) {
+        log(`[dsh] the tools of handler ${handlerName} are left out of this run: ${error?.message ?? error}`, "warn");
+        continue;
+      }
       const fresh = specs.filter((tool) => {
         if (!names.has(tool.name)) return names.add(tool.name);
         log(`[dsh] the tool ${tool.name} of handler ${handlerName} is left out: another handler offers one of that name`, "warn");

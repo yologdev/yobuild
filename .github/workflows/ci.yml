@@ -15,9 +15,8 @@ env:
 
 jobs:
   # The crate and its examples. The session and web tests need no Node; the
-  # pi and DSH dialog tests need the adapters' packages (required here). The
-  # examples run headless with three Node runtimes (the UI's, pi's and DSH's
-  # packages), on a pseudo-terminal, and as the scripted handoff demo.
+  # pi and DSH plugin tests need the adapters' packages (required here). The
+  # examples run as their manifests, on a pseudo-terminal too.
   check:
     name: Check & test
     runs-on: ubuntu-latest

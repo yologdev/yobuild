@@ -933,7 +933,7 @@ fn a_plugins_config_takes_secrets_from_the_environment() {
 
 #[test]
 fn deepseek_takes_a_budget() {
-    // Priced in yoagent's bundled table since 0.25.6 (at its peak rate).
+    // Priced in yobuild's own table (at its peak rate).
     let m = read(
         "[agent]\nname = \"a\"\nmodel = \"deepseek/deepseek-flash\"\n[limits]\nbudget_usd = 2.0\n",
     )
@@ -1261,6 +1261,19 @@ fn a_plugin_is_a_local_program_started_by_its_name() {
         ("a.sh", Program::Itself),
     ] {
         assert_eq!(Program::of(Path::new(file)), program, "{file}");
+    }
+    // A name taken from the file is held to an explicit name's rule: given
+    // one, the file may be called anything.
+    for file in ["(dsh).mjs", "helper:x.mjs", "two words.mjs"] {
+        let stem = file.strip_suffix(".mjs").unwrap();
+        assert_eq!(
+            error(&plugin(&format!("plugin = \"./{file}\"\n"))),
+            format!(
+                "5:10: its name would be {stem:?}, from its file: give it a `name` (letters, digits, `-`, `_`, `.`)"
+            )
+        );
+        let named = read(&plugin(&format!("plugin = \"./{file}\"\nname = \"ok\"\n"))).unwrap();
+        assert_eq!(named.plugins[0].name, "ok");
     }
     // Refused: what is not a path, yobuild's own names, another key beside
     // it, a pi extension's grant, a runtime.

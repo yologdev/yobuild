@@ -61,14 +61,18 @@ const { name, adapter, config, load, tools: toolsOnly } = JSON.parse(readFileSyn
 const answering = new AsyncLocalStorage();
 // Outside a request (pi's observer events — `agent_end`, `turn_end` —, a
 // run's end, an extension's own timer) a call goes through the last
-// request's way to the host: the host takes a call whose request is over,
-// and ends it with the plugin. Before the first request there is none.
-let last; // the last request's context
-const host = () => answering.getStore()?.context.host ?? last?.host;
+// finished request's way to the host: the host takes a call whose request
+// is over, and ends it with the plugin — while one still being answered
+// would end the call with its answer. Only before any has finished is one
+// in progress used; before the first request there is none.
+let last; // the last finished request's context
+let begun; // the last request begun
+const outside = () => last?.host ?? begun?.host;
+const host = () => answering.getStore()?.context.host ?? outside();
 const granted = (fn) => host()?.functions.includes(fn) === true;
 const call = async (fn, args, source) => {
   const store = answering.getStore();
-  const through = store?.context.host ?? last?.host;
+  const through = store?.context.host ?? outside();
   if (!through) throw new Error(`${fn}: the host cannot be called before its first request (as the extensions load)`);
   const calling = through.call(fn, args, source ? { source } : undefined);
   store?.open.add(calling);
@@ -171,13 +175,14 @@ const runs = new Map(); // run_id -> RunInfo
 const info = (params) =>
   runs.get(params.run_id) ?? { run_id: params.run_id, label: null, depth: 0, delegated_by: null, parent_run_id: null };
 const during = (context, work) => {
-  last = context;
+  begun = context;
   const store = { context, open: new Set() };
   return answering.run(store, async () => {
     try {
       return await work();
     } finally {
       while (store.open.size > 0) await Promise.allSettled([...store.open]);
+      last = context;
     }
   });
 };
@@ -294,7 +299,13 @@ if (load || handler.before_model)
   hooks.beforeModel = (params, context) =>
     during(context, async () => {
       if (!handler?.before_model) return { decision: "continue" };
-      if (params.messages) talk(params.run_id).messages = llm(params.messages);
+      if (params.messages) {
+        const entry = talk(params.run_id);
+        entry.messages = llm(params.messages);
+        // A new turn: its calls wait for its own message, though an id is
+        // one an earlier turn used (some providers number calls per turn).
+        entry.calling.clear();
+      }
       const verdict = await handler.before_model({
         ...info(params),
         model: params.model,

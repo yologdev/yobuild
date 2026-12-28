@@ -212,7 +212,7 @@ async fn the_gate_refuses_a_tool_nobody_allowed() {
 }
 
 /// Whether the adapters' `ecosystem` runtime is installed
-/// (`scripts/copy-adapters.sh`, `npm ci`); required with
+/// (`npm ci` in `adapters/`); required with
 /// `YOAGENT_RUTIS_REQUIRE_RUNTIMES=1`.
 fn installed(ecosystem: &str) -> bool {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -222,9 +222,9 @@ fn installed(ecosystem: &str) -> bool {
         return true;
     }
     if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-        panic!("the {ecosystem} runtime is required: scripts/copy-adapters.sh, then npm ci in adapters/{ecosystem}");
+        panic!("the {ecosystem} runtime is required: npm ci in adapters/{ecosystem}");
     }
-    eprintln!("SKIPPED: scripts/copy-adapters.sh, then npm ci in adapters/{ecosystem}");
+    eprintln!("SKIPPED: npm ci in adapters/{ecosystem}");
     false
 }
 

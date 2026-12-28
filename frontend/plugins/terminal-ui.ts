@@ -437,10 +437,13 @@ const restore = () => {
     // Nothing more to restore it with.
   }
 }
-for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
+// (SIGINT and SIGQUIT too: sent to the process group, not typed — the
+// terminal is raw — they would end Node with the terminal as it is.)
+const SIGNALS = { SIGTERM: 143, SIGHUP: 129, SIGINT: 130, SIGQUIT: 131 } as const
+for (const signal of Object.keys(SIGNALS) as (keyof typeof SIGNALS)[]) {
   process.on(signal, () => {
     restore()
-    process.exit(signal === 'SIGTERM' ? 143 : 129)
+    process.exit(SIGNALS[signal])
   })
 }
 for (const failure of ['uncaughtException', 'unhandledRejection'] as const) {

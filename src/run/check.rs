@@ -1003,12 +1003,17 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
                         // What its rows add to yobuild's own (the DSH
                         // base's guidance, a tool of the DSH host's).
                         if dsh_base.is_none() {
-                            dsh_base = Some(
-                                process_alone(&manifest, plugin, &session, &cwd, &plan, home, true)
-                                    .await
-                                    .map(|base| (base.guidance, base.tools))
-                                    .unwrap_or_default(),
-                            );
+                            match process_alone(
+                                &manifest, plugin, &session, &cwd, &plan, home, true,
+                            )
+                            .await
+                            {
+                                Ok(base) => dsh_base = Some((base.guidance, base.tools)),
+                                // Not kept: the next DSH plugin asks again.
+                                Err(e) => entry.notes.push(format!(
+                                    "its tools and guidance are listed with those of yobuild's own DSH rows, which could not be told apart ({e})"
+                                )),
+                            }
                         }
                         let (guidance, tools) = dsh_base.clone().unwrap_or_default();
                         alone.tools.retain(|tool| !tools.contains(tool));
@@ -1535,16 +1540,21 @@ async fn process_alone(
     // run starts): one run's. The hooks adapter says with its first run
     // what of its file it does not run.
     let offered = match plugin.kind {
-        PluginKind::Pi(_) | PluginKind::Hooks { .. } | PluginKind::Dsh(_) => {
-            process_offered(&processes).await
-        }
+        // (A plugin of your own may list its tools as a run starts too.)
+        PluginKind::Pi(_)
+        | PluginKind::Hooks { .. }
+        | PluginKind::Dsh(_)
+        | PluginKind::Process { .. } => process_offered(&processes).await,
         _ => Ok((Vec::new(), 0)),
     };
     processes.close().await;
     let (offered, guidance) = offered?;
     found.guidance = guidance;
     for tool in offered {
-        found.tools.push(tool.name.clone());
+        // (A run offers a plugin's static tools again: each once.)
+        if !found.tools.contains(&tool.name) {
+            found.tools.push(tool.name.clone());
+        }
         found
             .schemas
             .insert(tool.name, (tool.description, tool.parameters));

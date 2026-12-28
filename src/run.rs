@@ -67,7 +67,7 @@ pub struct Layout {
 impl Layout {
     /// The checkout this crate was built from (`frontend/`, and `adapters/`
     /// set up by `scripts/try-coding-agent.sh --setup-only`): for the
-    /// tests and `examples/coding_agent.rs`.
+    /// tests.
     pub fn checkout() -> Self {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
         Self {
@@ -867,8 +867,12 @@ pub async fn run(options: Options) -> Result<Ended, BoxError> {
                     session.notice(NoticeLevel::Info, format!("What to do: {PROCESS_STOPPED}."));
                 }
                 // The terminal UI gone: nobody is there any more.
+                // (Not once the session closed: the UI leaves then, and
+                // the driver's return, ready beside this tick, ends it.)
                 if let Some(why) = terminal_ui.as_mut().and_then(|ui| ui.ended()) {
-                    break End::UiGone(why);
+                    if !session.is_closed() {
+                        break End::UiGone(why);
+                    }
                 }
                 // A loaded package's process ended: said, its tools gone
                 // (`Loaded::packages_stopped`).

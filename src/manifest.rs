@@ -1795,13 +1795,17 @@ fn stem(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Whether `n` is a name an entry may have: letters, digits, `-`, `_`, `.`.
+fn plain_name(n: &str) -> bool {
+    n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
 /// An explicit name: letters, digits, `-`, `_`, `.`.
 fn explicit_name(name: &Spanned<String>) -> Result<(String, Range<usize>), Located> {
     let n = name.get_ref();
-    let fine = n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    if !fine {
+    if !plain_name(n) {
         let m = format!("name {n:?}: letters, digits, `-`, `_`, `.`");
         return Err((name.span(), m));
     }
@@ -2129,6 +2133,14 @@ fn plugin(
                 (None, PluginKind::Process { path } | PluginKind::Hooks { path }) => stem(path),
                 (None, PluginKind::Ui(name)) => name.clone(),
             };
+            // A name taken from a file is held to an explicit one's rule:
+            // rows, wake tags and the DSH process's own name rely on it.
+            if !plain_name(&name) {
+                let m = format!(
+                    "its name would be {name:?}, from its file: give it a `name` (letters, digits, `-`, `_`, `.`)"
+                );
+                return Err((span, m));
+            }
             (name, span)
         }
     };

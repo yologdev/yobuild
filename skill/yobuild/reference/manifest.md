@@ -138,7 +138,7 @@ needs   = ["device.location"]         # capabilities only a local node has (dott
   and its folder.
 
 **`[limits]`**: each more than zero. `budget_usd` and
-`session_budget_usd` need a model id with a price in yoagent's table
+`session_budget_usd` need a model id with a price in yobuild's table
 (DeepSeek's, Anthropic's, OpenAI's … main models; a local one has none):
 the manifest is refused otherwise ("`budget_usd set, but … has no
 price`").
