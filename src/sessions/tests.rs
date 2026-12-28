@@ -34,7 +34,33 @@ fn fixture(extra: &str) -> Fixture {
     }
 }
 
+/// Opened, once no other test's child process holds the lock: `flock` is
+/// on the open file, which a child another test's thread starts shares from
+/// its fork until its exec closes it. A store just dropped here can so read
+/// as held for a moment — as another yobuild's, which no test here means
+/// but the one that holds it itself (`opened_once`).
 fn opened(f: &Fixture, resume: bool) -> Result<Opened, String> {
+    for _ in 0..200 {
+        let opened = opened_once(f, resume);
+        let held = match &opened {
+            Ok(opened) => opened
+                .notes
+                .iter()
+                .any(|(_, note)| note.starts_with(HELD_NOTE)),
+            Err(e) => e.starts_with(HELD_ERROR),
+        };
+        if !held {
+            return opened;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    opened_once(f, resume)
+}
+
+const HELD_ERROR: &str = "another yobuild runs this agent in this folder";
+const HELD_NOTE: &str = "Another yobuild runs this agent in this folder";
+
+fn opened_once(f: &Fixture, resume: bool) -> Result<Opened, String> {
     open(&f.manifest, &f.cwd, Some(&f.home), resume).map_err(|e| e.to_string())
 }
 
@@ -215,10 +241,10 @@ fn a_session_another_yobuild_holds_is_not_resumed_nor_saved() {
     let holding = opened(&f, false).unwrap();
     assert!(holding.store.is_some());
     assert_eq!(
-        opened(&f, true).err().unwrap(),
+        opened_once(&f, true).err().unwrap(),
         "another yobuild runs this agent in this folder: stop it first, or run without --resume (this session is then not saved)"
     );
-    let unsaved = opened(&f, false).unwrap();
+    let unsaved = opened_once(&f, false).unwrap();
     assert!(unsaved.store.is_none());
     assert_eq!(
         unsaved.notes,
