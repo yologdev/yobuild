@@ -366,9 +366,7 @@ async fn open_questions_and_the_spend_are_saved_and_said() {
 
 #[test]
 fn another_model_and_a_changed_manifest_are_said() {
-    let f = fixture(
-        "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\n\n[extend]\nkinds = [\"remote\"]\n",
-    );
+    let f = fixture("[[plugin]]\nplugin = \"./p.ts\"\n\n[extend]\nkinds = [\"remote\"]\n");
     let saved = Saved {
         version: FORMAT,
         manifest: PathBuf::from("/a/agent.toml"),

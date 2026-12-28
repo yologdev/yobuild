@@ -1,40 +1,37 @@
 //! A pi or DSH package `load_plugin` loads (design §14 "Stage 2"): installed
-//! as its set says, in a Node runtime of its own (`loaded-<n>`) that the
-//! bridge marks restricted before it starts — every handler registered
-//! there gets its tools and its own `before_tool` and `finish`, no other
-//! hook (yoagent-rutis 0.9) — given `yoagent` and no other service, no
-//! grant, no config, no host service. Its tools are read for the second
-//! question through the bridge's late source, as the model would get them,
-//! and offered from the next turn once kept.
+//! as its set says, in a process of its own — yobuild's pi or DSH host in
+//! its tools-only mode (`process::start_loaded`): the package's tools,
+//! listed once as it starts, and no hook; no grant, no config, no host
+//! function, no host service. Its tools are read from what it listed for
+//! the second question, and offered from the next turn once kept
+//! (yoagent-plugins' `PluginTools`, as `<name>__<tool>`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use serde_json::{json, Value as Json};
 use yoagent::ToolContext;
-use yoagent_rutis::RutisBridge;
+use yoagent_plugins::Plugin;
 
 use super::{
     clip, failed, first_details, reads, refused, second_details, tools_problem, Kept, LoadPlugin,
-    Reads, Refused, Running, START_TIME,
+    Reads, Refused, Running,
 };
 use crate::builtins::Candidate;
-use crate::frontend::host::{PluginHost, Row};
-use crate::frontend::{NoticeLevel, Session};
+use crate::frontend::host::Row;
+use crate::frontend::NoticeLevel;
 use crate::install::Set;
 use crate::manifest::ExtendKind;
 use crate::run::plugins;
+use crate::run::process::{LoadedPackage, LoadedStart};
 
-/// What a loaded package runs on, shared with `run`.
+/// What a loaded package runs on.
 #[derive(Clone)]
 pub(crate) struct Plugins {
-    /// The session's plugin host: `run`'s tick looks at it too.
-    pub host: Arc<tokio::sync::Mutex<PluginHost>>,
-    /// Marks a loaded runtime restricted; its registry shows the handler.
-    pub bridge: RutisBridge,
     /// yobuild's adapters runtime set: `pi/`, `dsh/`.
     pub adapters: PathBuf,
+    /// The cache's home (the SDK and the start file go there), if given.
+    pub home: Option<PathBuf>,
 }
 
 /// What reading the installed package found.
@@ -44,12 +41,8 @@ pub(super) enum Found {
         extensions: Vec<Json>,
         notes: Vec<String>,
     },
-    /// The DSH package's rows (`loaded:<name>:<row>`, runtime `dsh` until
-    /// placed), and their modules for the service check.
-    Dsh {
-        rows: Vec<Row>,
-        modules: Vec<String>,
-    },
+    /// The DSH package's rows (`loaded:<name>:<row>`).
+    Dsh { rows: Vec<Row> },
 }
 
 /// Step 4 for a package: its set's folder, what it holds, the install
@@ -61,73 +54,35 @@ struct Installed {
     reads: Reads,
 }
 
-/// Removes an added runtime when dropped armed (a refusal, a run stopped,
-/// the call dropped), in a task of its own: it waits for the host's lock.
-/// A removal that fails is said to the owner: code they did not keep may
-/// still run.
-pub(super) struct RemoveOnDrop {
-    host: Arc<tokio::sync::Mutex<PluginHost>>,
-    session: Session,
-    runtime: Option<String>,
-}
+/// Ends a package's process when dropped armed (a refusal, a run stopped,
+/// the call dropped), in a task of its own.
+pub(super) struct CloseOnDrop(Option<Plugin>);
 
-impl RemoveOnDrop {
-    /// Armed by [`LoadPlugin::start_package`] once the runtime runs.
-    pub(super) fn new(host: Arc<tokio::sync::Mutex<PluginHost>>, session: Session) -> Self {
-        Self {
-            host,
-            session,
-            runtime: None,
-        }
-    }
-
-    /// Removed now, waited for (the owner's Block).
+impl CloseOnDrop {
+    /// Ended now, waited for (the owner's Block).
     pub(super) async fn now(mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            let result = self.host.lock().await.remove_runtime(&runtime).await;
-            said(&self.session, &runtime, result);
+        if let Some(plugin) = self.0.take() {
+            plugin.close(CLOSE).await;
         }
     }
 
-    /// Removed now with the host's lock held by the caller (a start that
-    /// failed: nothing else may run in it meanwhile).
-    async fn now_in(mut self, host: &mut PluginHost) {
-        if let Some(runtime) = self.runtime.take() {
-            let result = host.remove_runtime(&runtime).await;
-            said(&self.session, &runtime, result);
-        }
-    }
-
-    /// Kept: nothing removed.
+    /// Kept: nothing ended.
     fn disarm(mut self) {
-        self.runtime = None;
+        self.0 = None;
     }
 }
 
-impl Drop for RemoveOnDrop {
+impl Drop for CloseOnDrop {
     fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            let (host, session) = (self.host.clone(), self.session.clone());
-            tokio::spawn(async move {
-                let result = host.lock().await.remove_runtime(&runtime).await;
-                said(&session, &runtime, result);
-            });
+        if let Some(plugin) = self.0.take() {
+            tokio::spawn(async move { plugin.close(CLOSE).await });
         }
     }
 }
 
-/// A runtime's removal that failed, said: a Warning notice.
-fn said(session: &Session, runtime: &str, result: Result<(), BoxError>) {
-    if let Err(e) = result {
-        tracing::warn!("removing a loaded package's runtime: {e}");
-        session.notice(
-            NoticeLevel::Warning,
-            format!("A loaded package's runtime `{runtime}` could not be stopped whole: {e}"),
-        );
-    }
-}
-
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
+/// How long a package's process is given to leave (its extensions' own
+/// shutdown runs first), then killed.
+const CLOSE: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl LoadPlugin {
     /// Steps 4 to 7 for a pi or DSH package (`candidate`), named `name`.
@@ -141,7 +96,7 @@ impl LoadPlugin {
     ) -> Result<String, Refused> {
         let kind = candidate.kind;
         let Some(on) = self.plugins.clone() else {
-            return Err(refused("this session runs no plugin host to load it in"));
+            return Err(refused("this session starts no plugins to load it beside"));
         };
         // 4. Installed, running nothing; what it holds read from its files.
         let set = match kind {
@@ -190,8 +145,7 @@ impl LoadPlugin {
                             &adapters, &dir, &package_, &code, &id, None, &keys,
                         );
                         let (rows, _) = rows.map_err(|e| format!("{package_}: {e}"))?;
-                        let modules = rows.iter().map(|r| r.name().to_owned()).collect();
-                        Found::Dsh { rows, modules }
+                        Found::Dsh { rows }
                     }
                 };
                 Ok(Installed {
@@ -208,7 +162,7 @@ impl LoadPlugin {
             Found::Dsh { .. } => Vec::new(),
         };
         extra.push(
-            "It runs in a runtime of its own with its tools only: its hooks are not called, and it gets no grants, config or host services.".into(),
+            "It runs in a process of its own with its tools only: its hooks are not called, and it gets no grants, config or host services.".into(),
         );
         let details = first_details(
             candidate,
@@ -224,38 +178,26 @@ impl LoadPlugin {
         let title =
             format!("Start the {label} {package}@{version} as {name}? (asked by the agent)");
         self.ask(title, details, package, "start it", ctx).await?;
-        // 6. Started in a runtime of its own; its tools read and judged.
-        let runtime = {
-            let mut state = super::locked(&self.state);
-            state.runtimes += 1;
-            // Never given again this session (`LoadPlugin::name`).
-            state.tried.insert(name.to_owned());
-            format!("loaded-{}", state.runtimes)
-        };
-        let handler = format!("loaded-{name}-{}", uuid::Uuid::new_v4().simple());
-        let _loading = self.loaded.loading(&handler, name);
-        let mut remove = RemoveOnDrop::new(on.host.clone(), self.session.clone());
-        let id = format!("loaded:{name}");
-        let started = self.start_package(
-            &on, &runtime, &handler, &id, &dir, found, package, &mut remove,
-        );
-        tokio::select! {
+        // 6. Started in a process of its own; its tools read and judged.
+        // (The name is never given again this session: `LoadPlugin::name`.)
+        super::locked(&self.state).tried.insert(name.to_owned());
+        let started = self.start_package(&on, name, &dir, found, package);
+        let started = tokio::select! {
             _ = ctx.cancel.cancelled() => return Err(refused("the run was stopped while it started")),
             started = started => started?,
+        };
+        let plugin = started.plugin.clone();
+        let close = CloseOnDrop(Some(plugin.clone()));
+        let listed = plugin.info().tools();
+        if listed.is_empty() {
+            return Err(failed(format!(
+                "{package}: it offered no tools as a loaded package gets them (in a process of its own, no grants, no config)"
+            )));
         }
-        let tools = self
-            .loaded
-            .read_tools(name)
-            .await
-            .map_err(|e| failed(format!("{package}: {e}")))?;
-        let prefix = format!("{name}__");
-        let own: Vec<String> = tools
-            .iter()
-            .filter_map(|t| t.name().strip_prefix(&prefix).map(str::to_owned))
-            .collect();
+        let own: Vec<String> = listed.iter().map(|t| t.name.clone()).collect();
         let own = tools_problem(name, &own).map_err(|e| {
             failed(format!(
-                "{package}: {e} (as a loaded {label} gets them: in a runtime of its own, no grants, no config)"
+                "{package}: {e} (as a loaded {label} gets them: in a process of its own, no grants, no config)"
             ))
         })?;
         // 7. Ask: keep it?
@@ -265,25 +207,22 @@ impl LoadPlugin {
         );
         let details = second_details(
             &format!("the {label}"),
-            tools.iter().map(|t| {
+            listed.iter().map(|t| {
                 (
-                    t.name().to_owned(),
-                    t.description().to_owned(),
-                    t.parameters_schema(),
+                    format!("{name}__{}", t.name),
+                    t.description.clone(),
+                    t.parameters.clone(),
                 )
             }),
         );
         if let Err(no) = self.ask(title, details, package, "keep it", ctx).await {
-            remove.now().await;
+            close.now().await;
             return Err(no);
         }
-        // Gone while the owner was asked: not announced as loaded (its
-        // runtime removed as `remove` drops).
-        let gone = on.host.lock().await.added_stopped(&runtime);
-        if !gone.is_empty() {
+        // Gone while the owner was asked: not announced as loaded.
+        if let Some(gone) = plugin.exited() {
             return Err(failed(format!(
-                "{package} stopped while you were asked to keep it: {}",
-                gone.join("; ")
+                "{package} stopped while you were asked to keep it: {gone}"
             )));
         }
         let names: Vec<String> = own.iter().map(|t| format!("{name}__{t}")).collect();
@@ -304,200 +243,104 @@ impl LoadPlugin {
                 super::kept_text(std::slice::from_ref(&kept), &self.files)
             ),
         );
-        self.loaded.add_package(
-            kept,
-            Running {
-                name: name.to_owned(),
-                runtime,
-                handler,
-                tools: own,
-            },
-        );
-        remove.disarm();
+        self.loaded
+            .add_package(
+                kept,
+                Running {
+                    name: name.to_owned(),
+                    package: Arc::new(started),
+                },
+            )
+            .map_err(|e| failed(format!("{package}: {e}")))?;
+        close.disarm();
         Ok(format!(
             "Loaded {package}@{version} as {name}, for this session. Its tools are yours from your next step: {}. Each call asks the owner.",
             names.join(", ")
         ))
     }
 
-    /// The runtime added, restricted before it starts (`remove` armed once
-    /// it runs), its rows loaded — the adapter's as `id`, `loaded:<name>`,
-    /// so no grant and no host row matches it — a DSH package's services
-    /// checked, and its adapter's handler waited for, all under the host's
-    /// lock. A step that fails removes the runtime before the lock is let
-    /// go: a handler it registered (one registered unrestricted, say) never
-    /// meets a run.
-    #[allow(clippy::too_many_arguments)]
+    /// The package's process started as `name`: the pi adapter with its
+    /// extensions and no grant (pi's print mode), or the DSH base's rows,
+    /// the package's and the DSH adapter — no host services, no DSH host,
+    /// no dialogs. A DSH package waiting for a service is said as such.
     pub(super) async fn start_package(
         &self,
         on: &Plugins,
-        runtime: &str,
-        handler: &str,
-        id: &str,
+        name: &str,
         dir: &Path,
         found: Found,
         package: &str,
-        remove: &mut RemoveOnDrop,
-    ) -> Result<(), Refused> {
+    ) -> Result<LoadedPackage, Refused> {
         let did_not = |why: String| failed(format!("{package} did not start: {why}"));
-        let mut host = on.host.lock().await;
-        let folder = match found {
-            Found::Pi { .. } => on.adapters.join("pi"),
-            Found::Dsh { .. } => dir.to_path_buf(),
-        };
-        let bridge = on.bridge.clone();
-        host.add_runtime_with(runtime, &folder, &["yoagent"], |handle| {
-            bridge.restrict_runtime(handle.clone())
-        })
-        .await
-        .map_err(|e| did_not(e.to_string()))?;
-        remove.runtime = Some(runtime.to_owned());
-        let started = self
-            .fill(&mut host, on, runtime, handler, id, dir, found)
-            .await
-            .map_err(did_not);
-        if started.is_err() {
-            std::mem::replace(
-                remove,
-                RemoveOnDrop::new(on.host.clone(), self.session.clone()),
-            )
-            .now_in(&mut host)
-            .await;
-        }
-        started
-    }
-
-    /// [`start_package`](Self::start_package)'s steps once its runtime runs.
-    #[allow(clippy::too_many_arguments)]
-    async fn fill(
-        &self,
-        host: &mut PluginHost,
-        on: &Plugins,
-        runtime: &str,
-        handler: &str,
-        id: &str,
-        dir: &Path,
-        found: Found,
-    ) -> Result<(), String> {
-        let pi = on.adapters.join("pi");
-        let (rows, modules) = match found {
-            Found::Pi { extensions, .. } => {
-                // No grant (`execFor`, `projectTrustedFor`, `wakeFor`, the
-                // model) and no `pi-host-ui`: pi's print mode.
-                let config = json!({
+        let id = format!("loaded:{name}");
+        let handler = format!("loaded-{name}-{}", uuid::Uuid::new_v4().simple());
+        let start = match found {
+            Found::Pi { extensions, .. } => LoadedStart::Pi {
+                adapter: on.adapters.join("pi").join("pi-extensions-adapter.ts"),
+                config: json!({
                     "extensions": extensions,
                     "cwd": self.cwd,
                     "name": handler,
                     "nestedCalls": "own-extension",
-                });
-                let row = Row::new(id, pi.join("pi-extensions-adapter.ts").display())
-                    .runtime(runtime)
-                    .config(config);
-                (vec![row], Vec::new())
-            }
-            Found::Dsh { rows, modules } => {
-                // The base's rows as the `dsh` runtime has them, the
-                // package's, then the adapter; no host services, no DSH
-                // host, no dialogs.
-                let base = |row: &str, module: &str| {
-                    Row::new(format!("{id}/{row}"), module).runtime(runtime)
+                }),
+            },
+            Found::Dsh { rows } => {
+                let row = |id: String, module: String, config: Json| json!({ "id": id, "name": module, "config": config });
+                let base = |part: &str, module: &str| {
+                    row(format!("{id}/{part}"), module.to_owned(), json!({}))
                 };
                 let mut all = vec![
                     base("dsh-web", "@deepseek-ai/dsh-web"),
                     base("dsh-system-prompt", "@deepseek-ai/dsh-system-prompt"),
                     base("dsh-tools", "@deepseek-ai/dsh-tools"),
                 ];
-                all.extend(rows.into_iter().map(|row| row.runtime(runtime)));
-                all.push(
-                    Row::new(id, dir.join("dsh-tools-adapter.ts").display())
-                        .runtime(runtime)
-                        .config(json!({ "name": handler })),
-                );
-                (all, modules)
-            }
-        };
-        // rutis 0.19 waits in rutis for what a row injects: rows waiting
-        // only for services nobody provides fail the load, said as the
-        // probe below says them.
-        if let Err(e) = host.load(rows).await {
-            let waiting = e
-                .downcast_ref::<yoagent_rutis::rows::RowsNotRunning>()
-                .and_then(crate::run::unprovided);
-            return Err(match waiting {
-                Some(missing) if !modules.is_empty() => lacking(&missing),
-                _ => e.to_string(),
-            });
-        }
-        if !modules.is_empty() {
-            let mut missing = Vec::new();
-            for wait in [1000, 3000] {
-                missing = crate::run::probe_services(host, runtime, dir, &modules, &[], wait)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if missing.is_empty() {
-                    break;
+                all.extend(rows.iter().map(|r| {
+                    row(
+                        r.id().to_owned(),
+                        r.name().to_owned(),
+                        r.config_json().clone(),
+                    )
+                }));
+                all.push(row(
+                    id.clone(),
+                    dir.join("dsh-tools-adapter.ts").display().to_string(),
+                    json!({ "name": handler }),
+                ));
+                LoadedStart::Dsh {
+                    dir: dir.to_path_buf(),
+                    rows: all,
                 }
             }
-            if !missing.is_empty() {
-                return Err(lacking(&missing));
+        };
+        let started = crate::run::process::start_loaded(
+            name,
+            start,
+            self.sandbox.as_deref(),
+            &self.withheld,
+            on.home.as_deref(),
+        )
+        .await;
+        started.map_err(|e| {
+            // Rows that wait for services nobody provides, as the DSH host
+            // names them.
+            let missing: Vec<String> = crate::run::process::dsh_waiting(&e)
+                .into_iter()
+                .flatten()
+                .flat_map(|(_, missing)| missing)
+                .collect();
+            match missing.is_empty() {
+                true => did_not(e),
+                false => did_not(lacking(&missing)),
             }
-        }
-        registered(&on.bridge, handler, host, runtime).await?;
-        // The DSH adapter offers what DSH's tools service holds when asked,
-        // and the late source asks once a run: a moment for a package's
-        // rows whose `apply` is still registering (a row is Active before
-        // an async `apply` ends). pi's adapter registers after its
-        // extensions loaded.
-        if !modules.is_empty() {
-            tokio::time::sleep(DSH_SETTLE).await;
-        }
-        Ok(())
+        })
     }
 }
 
-/// How long a DSH package's tools are given to register once its adapter
-/// has (see `fill`).
-const DSH_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// Waits until the adapter's handler, `handler`, is registered and
-/// restricted ([`START_TIME`]); a runtime or row that stops meanwhile fails
-/// it at once.
-async fn registered(
-    bridge: &RutisBridge,
-    handler: &str,
-    host: &PluginHost,
-    runtime: &str,
-) -> Result<(), String> {
-    let deadline = Instant::now() + START_TIME;
-    loop {
-        if let Some(h) = bridge
-            .registry()
-            .handlers()
-            .into_iter()
-            .find(|h| h.name() == handler)
-        {
-            return match h.restricted() {
-                true => Ok(()),
-                // Never so: the runtime was marked before it started.
-                false => Err("its handler was not registered as restricted".into()),
-            };
-        }
-        let stopped = host.added_stopped(runtime);
-        if !stopped.is_empty() {
-            return Err(stopped.join("; "));
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "its adapter registered no tools within {} s",
-                START_TIME.as_secs()
-            ));
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-}
-
-/// The refusal of a loaded DSH package whose rows wait for `missing`.
+/// A DSH package's rows waiting for services: which, and why none is there.
 fn lacking(missing: &[String]) -> String {
+    let mut missing = missing.to_vec();
+    missing.sort();
+    missing.dedup();
     format!(
         "it waits for services nobody provides here ({}): a loaded DSH package gets none of DSH's host services",
         missing.join(", ")

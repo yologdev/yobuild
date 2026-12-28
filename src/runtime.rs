@@ -1,9 +1,8 @@
 //! yobuild's own runtime files, built into the binary and installed into
 //! the cache on first need (design §13 "The runtime sets"), so `yobuild`
 //! runs without its repository:
-//! - `adapters`: yoagent-rutis's pi and DSH adapters
-//!   (`yoagent_rutis::adapters::files()`), `pi/`, `dsh/` and `yoagent.d.ts`
-//!   under one root, as its probes want;
+//! - `adapters`: the pi and DSH adapters (`adapters/`), `pi/`, `dsh/` and
+//!   `yoagent.d.ts` under one root;
 //! - `ui`: the terminal UI and yobuild's own plugins (`plugins/`), beside
 //!   the page's `web/lib.js` the terminal UI imports.
 //!
@@ -56,6 +55,23 @@ const UI_FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// The pi and DSH adapters (`adapters/`: `pi/`, `dsh/` and `yoagent.d.ts`
+/// under one root; no fixtures), by path. They came from yoagent-rutis
+/// 0.14.0, unchanged: yobuild's pi and DSH hosts (`builder/`) load them.
+macro_rules! adapters {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_bytes!(concat!("../adapters/", $path)))),*]
+    };
+}
+
+static ADAPTER_FILES: &[(&str, &[u8])] = adapters![
+    "yoagent.d.ts", "pi/package.json", "pi/package-lock.json", "pi/pi-extensions-adapter.ts",
+    "pi/host-ui.ts", "pi/host-approval.ts", "pi/host-session.ts", "pi/resolve-package.mjs",
+    "dsh/package.json", "dsh/package-lock.json", "dsh/dsh-tools-adapter.ts", "dsh/dsh-host.ts",
+    "dsh/dsh-host.json", "dsh/host-dialogs.ts", "dsh/host-services.json",
+    "dsh/inspect-package.mjs", "dsh/probe-services.ts",
+];
+
 impl RuntimeSet {
     pub fn name(self) -> &'static str {
         match self {
@@ -67,7 +83,7 @@ impl RuntimeSet {
     /// Its files, by path relative to its folder.
     fn files(self) -> &'static [(&'static str, &'static [u8])] {
         match self {
-            RuntimeSet::Adapters => yoagent_rutis::adapters::files(),
+            RuntimeSet::Adapters => ADAPTER_FILES,
             RuntimeSet::Ui => UI_FILES,
         }
     }

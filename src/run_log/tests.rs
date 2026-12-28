@@ -185,8 +185,7 @@ name = "a"
 model = "deepseek/deepseek-flash"
 
 [[plugin]]
-rutis = "./p.ts"
-runtime = "node"
+plugin = "./p.ts"
 grants = { env = ["DATA_PLACE", "CORP_*"] }
 config = { where = "${CONFIG_PLACE}" }
 

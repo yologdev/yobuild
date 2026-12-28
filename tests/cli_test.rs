@@ -276,7 +276,7 @@ fn a_run_that_did_not_complete_exits_non_zero() {
     );
 }
 
-/// Whether pi's runtime is installed (`scripts/copy-adapters.sh`, `npm ci`
+/// Whether pi's runtime is installed (`npm ci`
 /// in `adapters/pi`); required with `YOAGENT_RUTIS_REQUIRE_RUNTIMES=1`.
 fn pi_installed() -> bool {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/pi/node_modules");
@@ -284,9 +284,9 @@ fn pi_installed() -> bool {
         return true;
     }
     if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-        panic!("pi's runtime is required: scripts/copy-adapters.sh, then npm ci in adapters/pi");
+        panic!("pi's runtime is required: npm ci in adapters/pi");
     }
-    eprintln!("SKIPPED: scripts/copy-adapters.sh, then npm ci in adapters/pi");
+    eprintln!("SKIPPED: npm ci in adapters/pi");
     false
 }
 
@@ -1896,7 +1896,7 @@ fn check_lists_an_mcp_servers_tools_and_refuses_bad_arguments() {
 fn installed_dsh() -> bool {
     required(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/dsh/node_modules"),
-        "scripts/copy-adapters.sh, then npm ci in adapters/dsh",
+        "npm ci in adapters/dsh",
     )
 }
 
@@ -1927,11 +1927,9 @@ fn examples() -> Option<std::path::PathBuf> {
         return Some(dir);
     }
     if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-        panic!(
-            "the examples need the adapters: scripts/copy-adapters.sh, then npm ci in adapters/dsh"
-        );
+        panic!("the examples need the adapters: npm ci in adapters/dsh");
     }
-    eprintln!("SKIPPED: scripts/copy-adapters.sh, then npm ci in adapters/dsh");
+    eprintln!("SKIPPED: npm ci in adapters/dsh");
     None
 }
 
@@ -2103,7 +2101,7 @@ async fn the_handoff_example_asks_without_waiting_and_the_answer_starts_the_next
     for tool in ["todo", "ask_owner", "list_files", "write_file"] {
         assert!(ran.iter().any(|t| t == tool), "{tool} did not run: {ran:?}");
     }
-    // The todo-plan UI plugin (a rutis plugin of frontend/plugins) is up.
+    // The todo-plan UI plugin (built in) is up.
     assert!(ui_plugins.to_string().contains("todo-plan"), "{ui_plugins}");
     let second = second_prompt.unwrap_or_default();
     assert!(second.starts_with("[Owner's answer to #1]"), "{second}");
@@ -2712,18 +2710,11 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     // any other provider's — but `check`'s pi and DSH probes alone, which
     // get them empty; one not set stays unset. Of the rest only the kept
     // set arrives (`LANG`), an unrelated variable not (empty in those
-    // probes, which yoagent-rutis launches). What the manifest hands over on
+    // probes). What the manifest hands over on
     // purpose gets there (a server's `env`, an `env` grant — a name or a
     // prefix — to its runtime alone), and `check` notes it. Each load
     // appends a line: `check` loads each plugin alone, then all together.
-    let rutis = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/plugins/node_modules");
-    if !pi_installed()
-        || !installed_dsh()
-        || !required(
-            &rutis.join("@arcships/rutis-runtime"),
-            "npm ci in frontend/plugins",
-        )
-    {
+    if !pi_installed() || !installed_dsh() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -2753,16 +2744,13 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         ),
     )
     .unwrap();
-    let r = dir.path().join("r");
-    std::fs::create_dir(&r).unwrap();
-    std::os::unix::fs::symlink(&rutis, r.join("node_modules")).unwrap();
-    std::fs::write(r.join("package.json"), r#"{ "type": "module" }"#).unwrap();
+    // A yoagent plugin: a process of its own.
     std::fs::write(
-        r.join("plug.ts"),
+        dir.path().join("plug.mjs"),
         format!(
-            "{imports}import {{ definePlugin }} from '@arcships/rutis'\n\
-             export default definePlugin({{ apply() {{ {} }} }})\n",
-            writes("rutis")
+            "{imports}import {{ definePlugin }} from 'yoagent-plugin'\n{}\n\
+             definePlugin({{ name: 'plug' }})\n",
+            writes("plug")
         ),
     )
     .unwrap();
@@ -2778,15 +2766,15 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     )
     .unwrap();
     std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    // `pi`, `dsh` and `rutis`: each plugin's `grants`.
-    let manifest = |pi: &str, dsh: &str, rutis: &str| {
+    // `pi`, `dsh` and `plug`: each plugin's `grants`.
+    let manifest = |pi: &str, dsh: &str, plug: &str| {
         std::fs::write(
             dir.path().join("agent.toml"),
             format!(
                 "[agent]\nname = \"a\"\nmodel = \"acme/m\"\nbase_url = \"https://acme.example/v1\"\napi_key_env = \"ACME_KEY\"\n\
                  [[plugin]]\npi = \"./pi.ts\"\ngrants = {{ {pi} }}\n\
                  [[plugin]]\ndsh = \"./dsh.ts\"\ngrants = {{ {dsh} }}\n\
-                 [[plugin]]\nname = \"plug\"\nrutis = \"./r/plug.ts\"\nruntime = \"node\"\ngrants = {{ {rutis} }}\nconfig = {{ apiKey = \"${{DEEPSEEK_API_KEY}}\" }}\n\
+                 [[plugin]]\nplugin = \"./plug.mjs\"\ngrants = {{ {plug} }}\nconfig = {{ apiKey = \"${{DEEPSEEK_API_KEY}}\" }}\n\
                  [[mcp]]\nname = \"server\"\nnpm = \"./server.sh\"\nargs = [\"{FIXTURE}/server.sh\"]\nenv = {{ OPENAI_API_KEY = \"${{OPENAI_API_KEY}}\", DYLD_YOBUILD_TEST = \"1\" }}\n",
             ),
         )
@@ -2823,9 +2811,6 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     };
     let with_keys = |args: &[&str]| with_env(&[], args);
     let gone = r#"["unset","unset","unset","unset","unset","C"]"#;
-    // `check`'s pi and DSH probes alone: what `run` leaves out set empty
-    // instead (yoagent-rutis builds their launch and can only add), the
-    // kept set as it is.
     // The server's own `env` hands it `OPENAI_API_KEY`.
     let handed = r#"["unset","sk-o","unset","unset","unset","C"]"#;
     // Each file's lines, the file removed for the next command.
@@ -2841,7 +2826,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     let out = with_keys(&run);
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    for name in ["pi", "dsh", "rutis"] {
+    for name in ["pi", "dsh", "plug"] {
         assert_eq!(lines(name, &stderr), [gone], "{name}");
     }
     assert_eq!(lines("mcp", &stderr), [handed]);
@@ -2878,7 +2863,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     // (Each is started alone as `run` starts it.)
     assert_eq!(lines("dsh", &stderr), [gone, gone]);
     assert_eq!(lines("pi", &stderr), [gone, gone]);
-    assert_eq!(lines("rutis", &stderr), [gone, gone]);
+    assert_eq!(lines("plug", &stderr), [gone, gone]);
     // A server is started once, to list its tools.
     assert_eq!(lines("mcp", &stderr), [handed]);
     let notes = |report: &serde_json::Value, name: &str| -> Vec<String> {
@@ -2962,14 +2947,14 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
 
     // An `env` grant leaves those in its runtime only: the pi runtime keeps
     // the agent's key, the DSH runtime (no DSH host for `env`) OpenAI's,
-    // the rutis plugin's DeepSeek's; by a prefix, the unrelated one reaches
-    // the rutis and pi runtimes — and pi's probe alone, not set empty there.
+    // the plugin process DeepSeek's; by a prefix, the unrelated one reaches
+    // it and the pi plugin.
     manifest(
         r#"env = ["ACME_KEY", "YOBUILD_*"]"#,
         r#"env = ["OPENAI_API_KEY"]"#,
         r#"env = ["DEEPSEEK_API_KEY", "YOBUILD_*"]"#,
     );
-    let rutis_keeps = r#"["sk-d","unset","unset","unset","other","C"]"#;
+    let plug_keeps = r#"["sk-d","unset","unset","unset","other","C"]"#;
     let pi_keeps = r#"["unset","unset","sk-a","unset","other","C"]"#;
     let dsh_keeps = r#"["unset","sk-o","unset","unset","unset","C"]"#;
     let out = with_keys(&run);
@@ -2979,13 +2964,13 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
     assert!(!stderr.contains("  Warning: plugin "), "{stderr}");
     assert_eq!(lines("pi", &stderr), [pi_keeps]);
     assert_eq!(lines("dsh", &stderr), [dsh_keeps]);
-    assert_eq!(lines("rutis", &stderr), [rutis_keeps]);
+    assert_eq!(lines("plug", &stderr), [plug_keeps]);
     assert_eq!(lines("mcp", &stderr), [handed]);
     let (report, stderr) = check();
     // (Alone as `run` starts it: what is left out is unset.)
     assert_eq!(lines("pi", &stderr), [pi_keeps, pi_keeps]);
     assert_eq!(lines("dsh", &stderr), [dsh_keeps, dsh_keeps]);
-    assert_eq!(lines("rutis", &stderr), [rutis_keeps, rutis_keeps]);
+    assert_eq!(lines("plug", &stderr), [plug_keeps, plug_keeps]);
     lines("mcp", &stderr);
     // Noted as handed over; no "probed without the DSH host".
     assert_eq!(
@@ -3034,7 +3019,7 @@ fn plugins_and_servers_have_the_credentials_taken_out_unless_handed_one() {
         "{stderr}"
     );
     assert_eq!(stderr.matches("  Warning: plugin ").count(), 1, "{stderr}");
-    for name in ["pi", "dsh", "rutis", "mcp"] {
+    for name in ["pi", "dsh", "plug", "mcp"] {
         lines(name, &stderr);
     }
     // Exported empty (`export GROQ_API_KEY=`, to turn it off) is the same:
@@ -3656,27 +3641,24 @@ args = ["."]
     assert_eq!(code, Some(1));
     assert!(stderr.contains("--locked and --static"), "{stderr}");
 
-    // What `plan` would refuse from files alone: a rutis plugin with no
-    // package, then one whose package lacks yobuild's runtime; a stdio
-    // server's file not there.
+    // What `plan` would refuse from files alone: a plugin's file not
+    // there, a stdio server's file not there.
     let manifest = dir.path().join("agent.toml");
     let written = std::fs::read_to_string(&manifest).unwrap();
     std::fs::write(
         &manifest,
         format!(
-            "{written}\n[[plugin]]\nname = \"own\"\nrutis = \"./tool/t.ts\"\nruntime = \"node\"\n\n[[mcp]]\nname = \"gone\"\nnpm = \"./gone.js\"\n"
+            "{written}\n[[plugin]]\nname = \"own\"\nplugin = \"./tool/t.mjs\"\n\n[[mcp]]\nname = \"gone\"\nnpm = \"./gone.js\"\n"
         ),
     )
     .unwrap();
-    std::fs::create_dir(dir.path().join("tool")).unwrap();
-    std::fs::write(dir.path().join("tool/t.ts"), "export default {};\n").unwrap();
     let problems =
         |report: &serde_json::Value, at: usize| report["entries"][at]["problems"].to_string();
     let (code, stdout, _) = static_check(&["--json"]);
     assert_eq!(code, Some(1));
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(
-        problems(&report, 2).contains("no package.json above"),
+        problems(&report, 2).contains("plugin own: "),
         "{}",
         problems(&report, 2)
     );
@@ -3684,18 +3666,6 @@ args = ["."]
         problems(&report, 5).contains("mcp gone: no such file or folder"),
         "{}",
         problems(&report, 5)
-    );
-    std::fs::write(
-        dir.path().join("tool/package.json"),
-        "{\"type\": \"module\"}\n",
-    )
-    .unwrap();
-    let (_, stdout, _) = static_check(&["--json"]);
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert!(
-        problems(&report, 2).contains("@arcships/rutis-runtime"),
-        "{}",
-        problems(&report, 2)
     );
 
     // A prompt that is not there stops it, as it stops `run`.

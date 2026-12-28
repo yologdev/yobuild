@@ -27,7 +27,7 @@ when I say no."*
   - `load_plugin` loads one of the candidates for this session only:
     `pi-memory`, its tools as `pi-memory__memory_read`,
     `pi-memory__memory_write`, and so on.
-- **How a loaded package runs:** in a runtime of its own, with its tools
+- **How a loaded package runs:** in a process of its own, with its tools
   only. pi-memory's own hooks are not called, so it does not recall its
   memory into each turn: the agent reads it with `memory_read` before
   relying on it. It gets no grants, no config and none of yobuild's host

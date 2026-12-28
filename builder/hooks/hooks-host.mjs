@@ -188,11 +188,14 @@ function run({ command, timeout }, input, signal) {
     if (child.pid !== undefined) running.add(child.pid);
     const out = { stdout: "", stderr: "" };
     let over = false; // an answer cut short is no answer
-    for (const stream of ["stdout", "stderr"])
+    for (const stream of ["stdout", "stderr"]) {
+      // (Decoded as one text: a character split between two chunks stays whole.)
+      child[stream].setEncoding("utf8");
       child[stream].on("data", (chunk) => {
-        if (out[stream].length < OUTPUT_MAX) out[stream] += chunk.toString("utf8");
+        if (out[stream].length < OUTPUT_MAX) out[stream] += chunk;
         else if (stream === "stdout") over = true;
       });
+    }
     let ended;
     const kill = () => {
       try {
@@ -223,6 +226,8 @@ function run({ command, timeout }, input, signal) {
     const timer = setTimeout(() => stop(`it did not end within ${timeout} s`), timeout * 1000);
     const aborted = () => stop("the call was given up");
     signal?.addEventListener("abort", aborted, { once: true });
+    // (Given up before it was started: no event comes for that.)
+    if (signal?.aborted) aborted();
     child.on("error", (error) => {
       if (done) return;
       done = true;
@@ -323,10 +328,16 @@ if (found.groups.PreToolUse)
         denied.push(`${who} could not judge the call (its answer is not the JSON it began as): not run unjudged`);
         continue;
       }
-      const own = said?.hookSpecificOutput ?? {};
-      // (The older spelling: `decision` "block" / "approve" with `reason`.)
+      const specific = said?.hookSpecificOutput;
+      if (specific !== undefined && (specific === null || typeof specific !== "object")) {
+        denied.push(`${who} could not judge the call (its hookSpecificOutput is no object): not run unjudged`);
+        continue;
+      }
+      const own = specific ?? {};
+      // (The older spelling: `decision` "block" / "approve" with `reason`;
+      // any other word there is no decision, as below.)
       const decision =
-        own.permissionDecision ?? { block: "deny", approve: "allow" }[said?.decision] ?? undefined;
+        own.permissionDecision ?? { block: "deny", approve: "allow" }[said?.decision] ?? said?.decision ?? undefined;
       const reason = own.permissionDecisionReason ?? said?.reason;
       if (code === 2) denied.push(reason ?? (stderr || `${who} blocked it`));
       else if (code !== 0)
@@ -391,6 +402,7 @@ if (found.groups.PostToolUse)
         continue;
       }
       const said = code === 0 ? answer(stdout) : undefined;
+      if (said === UNREADABLE) log(`hook \`${short(hook.command)}\` (PostToolUse): its answer is not the JSON it began as`, "warn");
       if (code === 2 && stderr) added.push(stderr);
       else if (code !== 0 && code !== 2) log(`hook \`${short(hook.command)}\` (PostToolUse) exited with ${code}: ${stderr}`, "warn");
       if (said?.decision === "block" && typeof said.reason === "string") added.push(said.reason);
@@ -445,6 +457,7 @@ if (found.groups.Stop)
         continue;
       }
       const said = code === 0 ? answer(stdout) : undefined;
+      if (said === UNREADABLE) log(`hook \`${short(hook.command)}\` (Stop): its answer is not the JSON it began as`, "warn");
       if (code === 2) reasons.push(stderr || `hook \`${short(hook.command)}\` asks for more`);
       else if (code !== 0) log(`hook \`${short(hook.command)}\` (Stop) exited with ${code}: ${stderr}`, "warn");
       else if (said?.decision === "block") reasons.push(said.reason ?? `hook \`${short(hook.command)}\` asks for more`);
@@ -457,6 +470,9 @@ if (file !== undefined)
   definePlugin({
     name,
     hooks,
+    // A call another plugin rewrote after these hooks judged it is judged
+    // again, as it will run.
+    rechecksModifiedCalls: found.groups?.PreToolUse !== undefined,
     onInitialize() {
       if (found.failure) throw new Error(found.failure);
     },

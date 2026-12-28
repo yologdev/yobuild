@@ -47,7 +47,9 @@ registerHooks({
   },
 });
 
-const { name, adapter, config, load } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+// `tools: true` (a package the agent loaded itself): its tools only, listed
+// once as it starts and offered for the session; no hook, no host service.
+const { name, adapter, config, load, tools: toolsOnly } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 
 // The request being answered: its host calls are that request's (they end
 // with it). Code that runs outside any request — a timer an extension set
@@ -59,14 +61,18 @@ const { name, adapter, config, load } = JSON.parse(readFileSync(process.argv[2],
 const answering = new AsyncLocalStorage();
 // Outside a request (pi's observer events — `agent_end`, `turn_end` —, a
 // run's end, an extension's own timer) a call goes through the last
-// request's way to the host: the host takes a call whose request is over,
-// and ends it with the plugin. Before the first request there is none.
-let last; // the last request's context
-const host = () => answering.getStore()?.context.host ?? last?.host;
+// finished request's way to the host: the host takes a call whose request
+// is over, and ends it with the plugin — while one still being answered
+// would end the call with its answer. Only before any has finished is one
+// in progress used; before the first request there is none.
+let last; // the last finished request's context
+let begun; // the last request begun
+const outside = () => last?.host ?? begun?.host;
+const host = () => answering.getStore()?.context.host ?? outside();
 const granted = (fn) => host()?.functions.includes(fn) === true;
 const call = async (fn, args, source) => {
   const store = answering.getStore();
-  const through = store?.context.host ?? last?.host;
+  const through = store?.context.host ?? outside();
   if (!through) throw new Error(`${fn}: the host cannot be called before its first request (as the extensions load)`);
   const calling = through.call(fn, args, source ? { source } : undefined);
   store?.open.add(calling);
@@ -169,13 +175,14 @@ const runs = new Map(); // run_id -> RunInfo
 const info = (params) =>
   runs.get(params.run_id) ?? { run_id: params.run_id, label: null, depth: 0, delegated_by: null, parent_run_id: null };
 const during = (context, work) => {
-  last = context;
+  begun = context;
   const store = { context, open: new Set() };
   return answering.run(store, async () => {
     try {
       return await work();
     } finally {
       while (store.open.size > 0) await Promise.allSettled([...store.open]);
+      last = context;
     }
   });
 };
@@ -292,7 +299,13 @@ if (load || handler.before_model)
   hooks.beforeModel = (params, context) =>
     during(context, async () => {
       if (!handler?.before_model) return { decision: "continue" };
-      if (params.messages) talk(params.run_id).messages = llm(params.messages);
+      if (params.messages) {
+        const entry = talk(params.run_id);
+        entry.messages = llm(params.messages);
+        // A new turn: its calls wait for its own message, though an id is
+        // one an earlier turn used (some providers number calls per turn).
+        entry.calling.clear();
+      }
       const verdict = await handler.before_model({
         ...info(params),
         model: params.model,
@@ -404,6 +417,55 @@ process.exit = (code) => {
 };
 
 const idle = new AbortController();
+if (toolsOnly) {
+  // One stand-in run for the session: the adapter runs the tools a run was
+  // offered, and its own `tool_call` handlers judge its own calls.
+  const run = { run_id: `loaded-${name}`, label: null, depth: 0, delegated_by: null, parent_run_id: null };
+  let listed;
+  try {
+    listed = tools((await handler.tools?.({ ...run, signal: idle.signal })) ?? [], run);
+  } catch (error) {
+    failure = error instanceof Error ? error : new Error(String(error));
+  }
+  const refusal = (why) => ({ content: [{ type: "text", text: why }], is_error: true });
+  definePlugin({
+    name,
+    tools: (listed ?? []).map((tool) => ({
+      ...tool,
+      // The package's own policies (`tool_call`) judge its own calls, as
+      // they would in a run: nobody else asks them here.
+      execute: (args, context) =>
+        during(context, async () => {
+          said();
+          const call = {
+            ...run,
+            tool: tool.name,
+            call_id: context.callId ?? "",
+            args: args ?? {},
+            user_request: null,
+            latest_user_text: null,
+            signal: context.signal,
+          };
+          if (handler.before_tool) {
+            if (options.messages)
+              return refusal(
+                "not run: this package judges calls by the conversation (message_end), which a loaded package is not given",
+              );
+            const verdict = await handler.before_tool(call);
+            if (verdict?.deny !== undefined) return refusal(`Tool call denied: ${verdict.deny}`);
+            if (verdict?.args !== undefined) call.args = verdict.args;
+          }
+          return toolResult(await handler.call_tool(call));
+        }),
+    })),
+    onInitialize() {
+      // What the adapter said as it loaded: now, not at the first call.
+      said();
+      if (failure) throw failure;
+    },
+  });
+  await new Promise(() => {});
+}
 definePlugin({
   name,
   hooks,

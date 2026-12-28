@@ -591,7 +591,7 @@ fn check_of_a_pi_and_dsh_agent_lists_both_tools_and_a_bad_registry_refuses_nothi
         agent["notes"].as_array().unwrap().iter().any(|n| n
             .as_str()
             .unwrap()
-            .ends_with("a pi or DSH package loaded runs in a runtime of its own with its tools only: no hooks, grants, config or host services")),
+            .ends_with("a pi or DSH package loaded runs in a process of its own with its tools only: no hooks, grants, config or host services")),
         "{agent:#}"
     );
 }

@@ -4,7 +4,7 @@
 build it for you.** An agent does a task for you with tools: it searches,
 reads, writes, and asks you what is yours to decide. yobuild makes one
 from parts other people already publish: pi packages, DeepSeek Harness
-(DSH) plugins, MCP servers and rutis plugins, unchanged. It adds a few
+(DSH) plugins and MCP servers, unchanged. It adds a few
 small built-ins of its own, on top of the
 [yoagent](https://github.com/yologdev/yoagent) loop. No code to write:
 an agent is a short settings file and a prompt.
@@ -178,8 +178,8 @@ them. It installs a manifest's pinned pi packages, DSH packages and stdio
 MCP servers itself (never running a package script), into
 `~/.yobuild/plugins/` (`YOBUILD_HOME`), as the lock beside the manifest
 says (`agent.toml` → `agent.lock`, written on the first run; check it
-in; `--locked` refuses a lock that is not current). A rutis plugin's
-runtime is installed in its own package. `yobuild check agent.toml`
+in; `--locked` refuses a lock that is not current). A plugin of your
+own is one file, with nothing to install. `yobuild check agent.toml`
 vets every plugin and MCP server without a model or a key — each alone
 (the compatibility matrix's probe), then the agent together — and says
 what each adds, how the gate treats each tool, and what `run` would
@@ -241,9 +241,10 @@ yobuild skill install                                             # the skill, u
 ## Relationship to yoagent
 
 yoagent stays a loop library: the loop, providers, tools, the `Extension`
-contract, and the plugin bridge (yoagent-rutis) with its pi and DSH
-adapters. yobuild is an *application* of it, depending on yoagent and
-yoagent-rutis from crates.io. The frontend that was yoagent-frontend
+contract, and `yoagent-plugins`, which runs a plugin as a process of its
+own. yobuild is an *application* of it: every plugin of a manifest is
+such a process, pi and DSH packages through adapters yobuild carries
+(`adapters/`, `builder/`). The frontend that was yoagent-frontend
 (sessions, browser/phone/terminal UIs, the plugin host) lives here as
 `yobuild::frontend`.
 

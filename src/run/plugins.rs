@@ -13,18 +13,10 @@ use serde_json::{json, Value as Json};
 use super::Layout;
 use crate::frontend::host::{rows_from_file, rows_from_json, Row};
 use crate::install::{Installed, Set};
-use crate::manifest::{ExecGrant, Manifest, Package, Plugin, PluginKind, Runtime, Source};
+use crate::manifest::{ExecGrant, Manifest, Package, Plugin, PluginKind, Source};
 use crate::sandbox::Sandbox;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
-
-/// The package a rutis plugin's Node runtime runs (in the manifest's
-/// folder), at the version yobuild's own runtimes use.
-const RUTIS_RUNTIME: &str = "@arcships/rutis-runtime";
-
-/// The version yobuild's own runtimes run (`frontend/plugins/package.json`'s
-/// pin, unit-tested equal), which a rutis plugin's package must install.
-const RUTIS_RUNTIME_VERSION: &str = "0.20.0";
 
 /// The rows re-providing `host_approval` and `host_session` to the pi
 /// adapter (`pi-host-approval`, `pi-host-session`).
@@ -44,21 +36,53 @@ const DSH_SESSION_LOG: &str = "@deepseek-ai/dsh-session-persistence-jsonl";
 fn dsh_host_rows(dsh: &Path, services: bool) -> Result<Vec<Row>, BoxError> {
     // No folder here (`start` gives it): one that would be read as the
     // runtime's own is never written.
-    let rows = yoagent_rutis::adapters::dsh_host_rows(dsh, Path::new(""))?;
-    let rows = match services {
-        true => rows,
-        false => {
-            let host = rows_from_file(&dsh.join("dsh-host.json"), "dsh")?;
-            rows.into_iter()
-                .filter(|row| host.iter().any(|h| row["id"] == h.id()))
-                .collect()
-        }
+    let read = |file: &str| -> Result<Vec<Json>, BoxError> {
+        let path = dsh.join(file);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()).into())
     };
+    // The host's rows, a file of its own named by its path.
+    let host: Vec<Json> = read("dsh-host.json")?
+        .into_iter()
+        .map(|mut row| {
+            if let Some(name) = row["name"].as_str().filter(|n| n.ends_with(".ts")) {
+                row["name"] = json!(dsh.join(name));
+            }
+            row
+        })
+        .collect();
+    let mut rows = Vec::new();
+    if services {
+        // DSH's own, the host's in place of the rows of their ids (the
+        // storage-less session log would otherwise stay).
+        for row in read("host-services.json")? {
+            match host.iter().find(|h| h["id"] == row["id"]) {
+                Some(replacement) => rows.push(replacement.clone()),
+                None => rows.push(row),
+            }
+        }
+    }
+    for row in host {
+        if !rows.iter().any(|r| r["id"] == row["id"]) {
+            rows.push(row);
+        }
+    }
     rows_from_json(json!(rows), "dsh")
         .map_err(|e| format!("{}: {e}", dsh.join("dsh-host.json").display()).into())
 }
 
 impl Plan {
+    /// What the runtime `runtime` keeps beyond the kept set: its `env`
+    /// grant's names and prefixes.
+    #[cfg(test)]
+    fn kept(&self, runtime: &str) -> &[String] {
+        self.env
+            .iter()
+            .find(|(r, _)| r == runtime)
+            .map_or(&[], |(_, env)| env.as_slice())
+    }
+
     /// Each pi plugin's extension files, canonical and as planned: what
     /// names a pi extension's plugin when the adapter calls or logs.
     pub(crate) fn pi_names(&self) -> Vec<(String, Vec<PathBuf>)> {
@@ -98,18 +122,10 @@ pub(crate) struct Plan {
     /// pinned, else `adapters/dsh`; the DSH adapter's files it loads are
     /// there.
     pub dsh_dir: PathBuf,
-    /// The rutis plugins' packages, each a Node runtime of its own
-    /// (`rutis-<index>`): a plugin runs in its package's, where its imports
-    /// resolve (and its Cordis: rutis refuses a plugin that resolves
-    /// another than its runtime's).
-    pub rutis: Vec<PathBuf>,
     /// Handlers the agent depends on (a TypeScript row runs before its
     /// async start-up is done).
     pub handlers: Vec<String>,
-    /// The pi and DSH adapters' handler names: per process, unguessable, so
-    /// no plugin can register one first and pass for that adapter (handler
-    /// names are unique registry-wide; the first to register wins).
-    pub pi_handler: String,
+    /// The DSH adapter's handler name.
     pub dsh_handler: String,
     /// What loads only in part, or is set and has no effect: said before the
     /// agent starts.
@@ -370,15 +386,6 @@ impl Plan {
             }
         }
     }
-
-    /// What the runtime `runtime` keeps beyond the kept set: its `env`
-    /// grant's names and prefixes.
-    pub fn kept(&self, runtime: &str) -> &[String] {
-        self.env
-            .iter()
-            .find(|(r, _)| r == runtime)
-            .map_or(&[], |(_, env)| env.as_slice())
-    }
 }
 
 /// What the manifest's plugins load. Every refusal about their files and
@@ -401,7 +408,6 @@ pub(crate) fn plan(
     let mut skills: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut plan = Plan {
         sandbox,
-        pi_handler: format!("pi-extensions-{suffix}"),
         pi_adapter: layout.adapters.join("pi"),
         dsh_handler: format!("dsh-tools-{suffix}"),
         dsh_dir: sets
@@ -494,51 +500,6 @@ pub(crate) fn plan(
             }
             // A process of its own (`run/process.rs`): no row, no runtime.
             PluginKind::Process { .. } | PluginKind::Hooks { .. } => {}
-            PluginKind::Rutis { path, runtime, .. } => {
-                if *runtime != Runtime::Node {
-                    return Err(failed(
-                        format!("yobuild run starts Node runtimes only, for now ({runtime:?})")
-                            .into(),
-                    ));
-                }
-                exists(path).map_err(failed)?;
-                let package = package_of(path).map_err(failed)?;
-                let at = match plan.rutis.iter().position(|p| *p == package) {
-                    Some(at) => at,
-                    None => {
-                        rutis_runtime(&package).map_err(failed)?;
-                        plan.rutis.push(package);
-                        plan.rutis.len() - 1
-                    }
-                };
-                // One runtime per package, its environment its plugins'
-                // together: the same `env` grant on each.
-                let first = manifest.plugins.iter().find(|p| match &p.kind {
-                    PluginKind::Rutis { path, .. } => {
-                        package_of(path).is_ok_and(|p| p == plan.rutis[at])
-                    }
-                    _ => false,
-                });
-                if let Some(first) = first.filter(|f| f.grants.env != plugin.grants.env) {
-                    return Err(failed(
-                        format!(
-                            "it runs in one runtime with plugin {} (the package at {}), whose environment is theirs together: give each the same `env` grant or none ({})",
-                            first.name,
-                            plan.rutis[at].display(),
-                            crate::manifest::env_differ(first, plugin)
-                        )
-                        .into(),
-                    ));
-                }
-                plan.keep(&rutis_runtime_name(at), &plugin.name, &plugin.grants.env)
-                    .map_err(failed)?;
-                let mut row =
-                    Row::new(row_id(&plugin.name), path.display()).runtime(rutis_runtime_name(at));
-                if let Some(config) = config {
-                    row = row.config(Json::Object(config));
-                }
-                plan.rows.push(row);
-            }
         }
     }
     if dsh_rows.is_empty() {
@@ -897,81 +858,6 @@ fn rows_of_bundle(
     Ok((out, peers))
 }
 
-/// The name of the runtime for the rutis plugins of package `at`
-/// (`Plan::rutis`).
-pub(crate) fn rutis_runtime_name(at: usize) -> String {
-    format!("rutis-{at}")
-}
-
-/// The package a rutis plugin belongs to: the nearest folder above it with
-/// a `package.json` (where Node resolves its imports) — above the file
-/// itself, so `..` and symlinks resolved first, as Node does; one spelling
-/// per package, so one runtime.
-fn package_of(path: &Path) -> Result<PathBuf, BoxError> {
-    let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    real.parent()
-        .into_iter()
-        .flat_map(Path::ancestors)
-        .find(|dir| dir.join("package.json").is_file())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| {
-            format!(
-                "a rutis plugin runs in the Node runtime of its package: no package.json above {}",
-                path.display()
-            )
-            .into()
-        })
-}
-
-/// Whether a rutis plugin at `path` has a package with yobuild's runtime
-/// installed, as `plan` requires (`check --static`'s look at it).
-pub(crate) fn rutis_ready(path: &Path) -> Result<(), BoxError> {
-    rutis_runtime(&package_of(path)?)
-}
-
-/// A rutis plugin's Node runtime: `@arcships/rutis-runtime` installed in its
-/// package (`dir`), at the version yobuild's own runtimes use.
-fn rutis_runtime(dir: &Path) -> Result<(), BoxError> {
-    let package = Package::new(RUTIS_RUNTIME, RUTIS_RUNTIME_VERSION)?;
-    let install = format!(
-        "a rutis plugin runs in a Node runtime in its package: {}",
-        runtime_install(dir, &package)
-    );
-    installed(&package, &dir.join("node_modules"), &install)?;
-    Ok(())
-}
-
-/// What installs the runtime in `dir`: `npm ci` when its lock pins the
-/// version wanted (a gallery agent copied by `yobuild new --from`), else
-/// `npm install` of it, saying what the lock pins instead. Install scripts
-/// are not needed (both rutis packages run without them).
-fn runtime_install(dir: &Path, package: &Package) -> String {
-    let lock = dir.join("package-lock.json");
-    let install = format!(
-        "npm install --ignore-scripts {} in {}",
-        package.spec(),
-        dir.display()
-    );
-    let text = match std::fs::read_to_string(&lock) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return install,
-        Err(e) => return format!("{install} (its package-lock.json cannot be read: {e})"),
-    };
-    let pinned = serde_json::from_str::<Json>(&text).map(|lock| {
-        lock["packages"][format!("node_modules/{}", package.name())]["version"]
-            .as_str()
-            .map(str::to_owned)
-    });
-    match pinned {
-        Ok(Some(v)) if v == package.version() => {
-            format!("npm ci --ignore-scripts in {}", dir.display())
-        }
-        Ok(Some(v)) => format!("{install} (its package-lock.json pins {v})"),
-        Ok(None) => format!("{install} (its package-lock.json holds none)"),
-        Err(e) => format!("{install} (its package-lock.json cannot be read: {e})"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,21 +971,10 @@ mod tests {
         std::fs::write(dir.path().join("package.json"), "{}").unwrap();
         let cases = [
             (
-                String::from("[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"bun\"\n"),
-                "plugin p: yobuild run starts Node runtimes only",
-            ),
-            (
-                "[[plugin]]\npi = \"./p.ts\"\nconfig = { a = 1 }\n".into(),
+                String::from("[[plugin]]\npi = \"./p.ts\"\nconfig = { a = 1 }\n"),
                 "plugin p: a pi extension takes no config",
             ),
-            (
-                "[[plugin]]\npi = \"./gone.ts\"\n".into(),
-                "plugin gone: ",
-            ),
-            (
-                "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\n".into(),
-                "a rutis plugin runs in a Node runtime in its package: npm install --ignore-scripts @arcships/rutis-runtime@",
-            ),
+            ("[[plugin]]\npi = \"./gone.ts\"\n".into(), "plugin gone: "),
         ];
         for (text, expected) in cases {
             let Err(e) = plan_of(dir.path(), &text) else {
@@ -1110,44 +985,6 @@ mod tests {
         assert!(plan_of(dir.path(), "[[plugin]]\npi = \"./gone.ts\"\n")
             .unwrap_err()
             .ends_with("gone.ts does not exist"));
-        // `npm ci` only when the lock pins the version wanted (a copied
-        // gallery agent); else `npm install` and what the lock holds.
-        let refused = |lock: &str| {
-            std::fs::write(dir.path().join("package-lock.json"), lock).unwrap();
-            plan_of(
-                dir.path(),
-                "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\n",
-            )
-            .unwrap_err()
-        };
-        let pins = |v: &str| {
-            format!(
-                r#"{{"packages":{{"node_modules/@arcships/rutis-runtime":{{"version":"{v}"}}}}}}"#
-            )
-        };
-        let e = refused(&pins(RUTIS_RUNTIME_VERSION));
-        assert!(
-            e.contains("in its package: npm ci --ignore-scripts in "),
-            "{e}"
-        );
-        let install = format!(
-            "npm install --ignore-scripts @arcships/rutis-runtime@{RUTIS_RUNTIME_VERSION} in "
-        );
-        let e = refused(&pins("0.11.0"));
-        assert!(
-            e.contains(&install) && e.contains("(its package-lock.json pins 0.11.0)"),
-            "{e}"
-        );
-        let e = refused("{}");
-        assert!(
-            e.contains(&install) && e.contains("(its package-lock.json holds none)"),
-            "{e}"
-        );
-        let e = refused("{");
-        assert!(
-            e.contains(&install) && e.contains("(its package-lock.json cannot be read: "),
-            "{e}"
-        );
     }
 
     #[test]
@@ -1156,7 +993,7 @@ mod tests {
         std::fs::write(dir.path().join("pi.ts"), "").unwrap();
         std::fs::write(dir.path().join("dsh.ts"), "").unwrap();
         let none = plan_of(dir.path(), "").unwrap();
-        assert!(none.pi_plugins.is_empty() && !none.dsh && none.rutis.is_empty());
+        assert!(none.pi_plugins.is_empty() && !none.dsh);
         assert!(none.rows.is_empty());
         assert!(none.handlers.is_empty() && none.notes.is_empty());
         // A plugin named like yobuild's own rows does not replace them.
@@ -1165,16 +1002,13 @@ mod tests {
             "[[plugin]]\nname = \"dsh\"\ndsh = \"./dsh.ts\"\nconfig = { a = 1 }\n[[plugin]]\nname = \"pi\"\npi = \"./pi.ts\"\n",
         )
         .unwrap();
-        assert!(plan.pi_plugins.len() == 1 && plan.dsh && plan.rutis.is_empty());
+        assert!(plan.pi_plugins.len() == 1 && plan.dsh);
         // The DSH adapter's handler name: its usual one, made unguessable
         // (a pi plugin is a process of its own: no handler to wait for).
         assert_eq!(plan.handlers, std::slice::from_ref(&plan.dsh_handler));
-        assert!(
-            plan.pi_handler.starts_with("pi-extensions-")
-                && plan.dsh_handler.starts_with("dsh-tools-")
-        );
+        assert!(plan.dsh_handler.starts_with("dsh-tools-"));
         let again = plan_of(dir.path(), "").unwrap();
-        assert_ne!(again.pi_handler, plan.pi_handler);
+        assert_ne!(again.dsh_handler, plan.dsh_handler);
         let ids: Vec<&str> = plan.rows.iter().map(Row::id).collect();
         assert!(ids.contains(&"plugin:dsh") && ids.contains(&"dsh") && !ids.contains(&"pi"));
         let own = plan.rows.iter().find(|r| r.id() == "plugin:dsh").unwrap();
@@ -1383,131 +1217,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_rutis_plugin_runs_in_its_packages_runtime_one_per_package() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("p.ts"), "").unwrap();
-        // No package above it: refused.
-        let e = plan_of(
-            dir.path(),
-            "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\n",
-        )
-        .err()
-        .unwrap();
-        assert!(e.contains("no package.json above"), "{e}");
-        std::fs::write(dir.path().join("package.json"), "{}").unwrap();
-        let pins = Layout::default().frontend.join("plugins/package.json");
-        let pins: Json = serde_json::from_str(&std::fs::read_to_string(pins).unwrap()).unwrap();
-        let version = pins["dependencies"][RUTIS_RUNTIME].as_str().unwrap();
-        // The constant is the frontend's own pin, and every gallery agent's
-        // own plugin package pins it and the SDK alike, as the skill says.
-        assert_eq!(version, RUTIS_RUNTIME_VERSION);
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for agent in std::fs::read_dir(repo.join("gallery")).unwrap() {
-            let own = agent.unwrap().path().join("plugins/package.json");
-            if !own.is_file() {
-                continue;
-            }
-            let own: Json = serde_json::from_str(&std::fs::read_to_string(&own).unwrap()).unwrap();
-            for name in [RUTIS_RUNTIME, "@arcships/rutis"] {
-                assert_eq!(own["dependencies"][name], RUTIS_RUNTIME_VERSION, "{name}");
-            }
-        }
-        let parts = std::fs::read_to_string(repo.join("skill/yobuild/reference/parts.md")).unwrap();
-        assert!(parts.contains(&format!("exactly `{RUTIS_RUNTIME_VERSION}`")));
-        let runtime = dir.path().join("node_modules").join(RUTIS_RUNTIME);
-        std::fs::create_dir_all(&runtime).unwrap();
-        std::fs::write(
-            runtime.join("package.json"),
-            format!(r#"{{"version":"{version}"}}"#),
-        )
-        .unwrap();
-        let plan = plan_of(
-            dir.path(),
-            "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\nconfig = { a = 1 }\n",
-        )
-        .unwrap();
-        assert_eq!(plan.rutis, [dir.path().canonicalize().unwrap()]);
-        // Two plugins of one package (one by another spelling) share its
-        // runtime; another package's has its own.
-        let other = dir.path().join("other");
-        std::fs::create_dir_all(other.join("node_modules")).unwrap();
-        copy_dir(
-            &dir.path().join("node_modules"),
-            &other.join("node_modules"),
-        );
-        std::fs::write(other.join("package.json"), "{}").unwrap();
-        std::fs::write(other.join("q.ts"), "").unwrap();
-        std::fs::write(dir.path().join("r.ts"), "").unwrap();
-        let three = plan_of(
-            dir.path(),
-            "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\n\
-             [[plugin]]\nrutis = \"./other/q.ts\"\nruntime = \"node\"\n\
-             [[plugin]]\nrutis = \"./other/../r.ts\"\nruntime = \"node\"\n",
-        )
-        .unwrap();
-        let canonical = |p: &Path| p.canonicalize().unwrap();
-        assert_eq!(three.rutis, [canonical(dir.path()), canonical(&other)]);
-        let runtimes: Vec<&str> = three
-            .rows
-            .iter()
-            .map(|r| r.runtime_name().unwrap())
-            .collect();
-        assert_eq!(runtimes, ["rutis-0", "rutis-1", "rutis-0"]);
-        // One runtime's environment is its plugins' together: the same
-        // `env` grant on the plugins of one package; another package's its own.
-        let keys = |p: &str, q: &str, r: &str| {
-            plan_of(
-                dir.path(),
-                &format!(
-                    "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\ngrants = {{ env = [{p}] }}\n\
-                     [[plugin]]\nrutis = \"./other/q.ts\"\nruntime = \"node\"\ngrants = {{ env = [{q}] }}\n\
-                     [[plugin]]\nrutis = \"./r.ts\"\nruntime = \"node\"\ngrants = {{ env = [{r}] }}\n"
-                ),
-            )
-        };
-        let granted = keys(r#""API_KEY""#, "", r#""API_KEY""#).unwrap();
-        assert_eq!(
-            granted.env,
-            [
-                ("rutis-0".to_owned(), vec!["API_KEY".to_owned()]),
-                ("rutis-1".to_owned(), vec![])
-            ]
-        );
-        assert!(granted.kept("rutis-1").is_empty());
-        let e = keys(r#""API_KEY""#, "", "").err().unwrap();
-        assert_eq!(
-            e,
-            format!(
-                "plugin r: it runs in one runtime with plugin p (the package at {}), whose environment is theirs together: give each the same `env` grant or none (`p` has API_KEY, `r` none)",
-                canonical(dir.path()).display()
-            )
-        );
-        // `..` is resolved before looking up: a folder the path names on
-        // its way is not the plugin's package.
-        // (The runtime taken away, so the refusal names the folder.)
-        let outer = dir.path().join("outer");
-        std::fs::remove_dir_all(dir.path().join("node_modules")).unwrap();
-        std::fs::create_dir_all(outer.join("in")).unwrap();
-        std::fs::write(outer.join("in/package.json"), "{}").unwrap();
-        let moved = plan_of(
-            &outer.join("in"),
-            "[[plugin]]\nrutis = \"../../p.ts\"\nruntime = \"node\"\n",
-        );
-        let e = moved.err().unwrap();
-        assert!(
-            e.contains(&format!(
-                "in {}",
-                dir.path().canonicalize().unwrap().display()
-            )),
-            "{e}"
-        );
-        assert!(plan.pi_plugins.is_empty() && !plan.dsh);
-        assert_eq!(plan.rows.len(), 1);
-        assert_eq!(plan.rows[0].id(), "plugin:p");
-        assert_eq!(plan.rows[0].config_json(), &json!({ "a": 1 }));
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_pi_plugins_files_are_recorded_canonical() {
@@ -1665,19 +1374,6 @@ mod tests {
             e.contains("plugin again: its extension") && e.contains("is plugin a's too"),
             "{e}"
         );
-    }
-
-    fn copy_dir(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_dir(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), target).unwrap();
-            }
-        }
     }
 
     #[test]

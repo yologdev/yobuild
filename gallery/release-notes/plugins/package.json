@@ -1,9 +1,0 @@
-{
-  "name": "release-notes-plugins",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@arcships/rutis": "0.20.0",
-    "@arcships/rutis-runtime": "0.20.0"
-  }
-}

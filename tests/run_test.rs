@@ -9,8 +9,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use rutis::host::CtxHost;
-use rutis::Ctx;
 use yoagent::{AgentMessage, Content, Message};
 use yobuild::frontend::RunOutcome;
 use yobuild::manifest::Manifest;
@@ -84,10 +82,7 @@ async fn try_once_locked(dir: &Path, locked: bool) -> Result<Ended, String> {
     options.scripted = Some(dir.join("script.json"));
     options.task = Some("echo hi".into());
     options.once = true;
-    let root = Ctx::root().unwrap();
-    let ended = run(&root, options).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), root.shutdown()).await;
-    ended.map_err(|e| e.to_string())
+    run(options).await.map_err(|e| e.to_string())
 }
 
 async fn run_once(dir: &Path) -> Ended {
@@ -217,7 +212,7 @@ async fn the_gate_refuses_a_tool_nobody_allowed() {
 }
 
 /// Whether the adapters' `ecosystem` runtime is installed
-/// (`scripts/copy-adapters.sh`, `npm ci`); required with
+/// (`npm ci` in `adapters/`); required with
 /// `YOAGENT_RUTIS_REQUIRE_RUNTIMES=1`.
 fn installed(ecosystem: &str) -> bool {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -227,9 +222,9 @@ fn installed(ecosystem: &str) -> bool {
         return true;
     }
     if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-        panic!("the {ecosystem} runtime is required: scripts/copy-adapters.sh, then npm ci in adapters/{ecosystem}");
+        panic!("the {ecosystem} runtime is required: npm ci in adapters/{ecosystem}");
     }
-    eprintln!("SKIPPED: scripts/copy-adapters.sh, then npm ci in adapters/{ecosystem}");
+    eprintln!("SKIPPED: npm ci in adapters/{ecosystem}");
     false
 }
 
@@ -952,289 +947,6 @@ async fn a_plugin_tool_the_entry_allows_runs_and_one_it_does_not_offer_is_a_warn
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rutis_policy_plugin_is_waited_for_and_judges_the_first_call() {
-    // A rutis plugin that registers its call judge (`before_tool`) 1.5 s
-    // into its `apply`. Marked `policy`, the run waits for it — else the
-    // first call could find no policy and be denied (rutis 0.11's `load`
-    // happens to wait for an async `apply` too; yobuild does not count on
-    // it) — and then it judges.
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/plugins/node_modules");
-    if !runtime.join("@arcships/rutis-runtime").is_dir() {
-        if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-            panic!("the rutis runtime is required: npm ci in frontend/plugins");
-        }
-        eprintln!("SKIPPED: npm ci in frontend/plugins");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(&runtime, dir.path().join("node_modules")).unwrap();
-    std::fs::write(dir.path().join("package.json"), r#"{ "type": "module" }"#).unwrap();
-    std::fs::write(
-        dir.path().join("guard.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({\n\
-           inject: ['yoagent'],\n\
-           async apply(ctx: any, config: { deny: boolean }) {\n\
-             await new Promise((done) => setTimeout(done, 1500))\n\
-             ctx.effect(ctx.use('yoagent').register('guard', {\n\
-               async before_tool(call: any) { if (config.deny) return { deny: `the guard denies ${call.tool}` } },\n\
-             }))\n\
-           },\n\
-         })\n",
-    )
-    .unwrap();
-    // Another plugin's judge, up at once and letting every call through:
-    // the guard's wait is for a judge from *its* row, so this one does not
-    // end it.
-    std::fs::write(
-        dir.path().join("other.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({\n\
-           inject: ['yoagent'],\n\
-           apply(ctx: any) { ctx.effect(ctx.use('yoagent').register('other', { async before_tool() {} })) },\n\
-         })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("script.json"),
-        r#"[{ "tools": [{ "name": "list_files", "arguments": { "path": "." } }] }, { "text": "done" }]"#,
-    )
-    .unwrap();
-    for (policy, deny, expected) in [
-        (true, false, None),
-        (true, true, Some("the guard denies list_files")),
-    ] {
-        std::fs::write(
-            dir.path().join("agent.toml"),
-            format!(
-                "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-                 [[plugin]]\nrutis = \"./other.ts\"\nruntime = \"node\"\n\
-                 [[plugin]]\nrutis = \"./guard.ts\"\nruntime = \"node\"\npolicy = {policy}\nconfig = {{ deny = {deny} }}\n\
-                 [builtins]\ngate = \"off\"\n"
-            ),
-        )
-        .unwrap();
-        let ended = run_once(dir.path()).await;
-        let ran = results(&ended);
-        assert_eq!(ran.len(), 1, "{ran:?}");
-        match expected {
-            None => assert!(!ran[0].1, "policy = {policy}, deny = {deny}: {ran:?}"),
-            Some(said) => assert!(ran[0].1 && ran[0].0.contains(said), "{ran:?}"),
-        }
-    }
-}
-
-/// A rutis plugin (its package the project, the runtime linked from
-/// `frontend/plugins`) that asks the owner through the `ask_owner` service
-/// as it starts and writes what it got to `asked.txt`.
-fn asking_plugin(builtin: bool) -> Option<tempfile::TempDir> {
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/plugins/node_modules");
-    if !runtime.join("@arcships/rutis-runtime").is_dir() {
-        if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-            panic!("the rutis runtime is required: npm ci in frontend/plugins");
-        }
-        eprintln!("SKIPPED: npm ci in frontend/plugins");
-        return None;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(&runtime, dir.path().join("node_modules")).unwrap();
-    std::fs::write(dir.path().join("package.json"), r#"{ "type": "module" }"#).unwrap();
-    std::fs::write(
-        dir.path().join("asker.ts"),
-        "import { writeFileSync } from 'node:fs'\n\
-         import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({\n\
-           inject: ['ask_owner'],\n\
-           async apply(ctx, config: { out: string }) {\n\
-             let got: string\n\
-             try { got = String(await ctx.use('ask_owner').ask({ question: 'Plan?', options: ['A', 'B'] }, 'planner')) }\n\
-             catch (e) { got = 'refused: ' + (e as Error).message }\n\
-             writeFileSync(config.out, got)\n\
-           },\n\
-         })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("script.json"),
-        r#"[{ "tools": [{ "name": "ask_owner", "arguments": { "question": "Which?" } }] }, { "text": "done" }]"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        format!(
-            "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-             [[plugin]]\nrutis = \"./asker.ts\"\nruntime = \"node\"\nconfig = {{ out = \"{}\" }}\n\
-             [builtins]\nask_owner = {builtin}\nfacts = true\n",
-            dir.path().join("asked.txt").display()
-        ),
-    )
-    .unwrap();
-    Some(dir)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_plugin_asks_the_owner_through_the_service_numbered_with_the_tool() {
-    let Some(on) = asking_plugin(true) else {
-        return;
-    };
-    let ended = run_once(on.path()).await;
-    // The plugin asked as it started, the agent's tool in its run: one
-    // numbering (in either order: a row runs before its `apply` ends), both
-    // still waiting, nobody being there.
-    let plugins = std::fs::read_to_string(on.path().join("asked.txt")).unwrap();
-    let asked = results(&ended);
-    let tools = if plugins == "1" { "#2" } else { "#1" };
-    assert!(
-        ["1", "2"].contains(&plugins.as_str())
-            && asked[0].0.contains(&format!("Asked the owner as {tools}")),
-        "{plugins} {asked:?}"
-    );
-    let facts = ended
-        .notices
-        .iter()
-        .find(|(_, m)| m.starts_with("Facts:"))
-        .map(|(_, m)| m.clone())
-        .unwrap_or_default();
-    assert!(facts.contains("2 question(s) waiting on you"), "{facts}");
-    // The host names the asking plugin from its row (`plugin:asker`); the
-    // `from` it gave ("planner") is ignored, and said once.
-    let warned = ended.notices.iter().any(|(_, m)| {
-        m.starts_with("plugin asker asks the owner as `planner`: the question names asker")
-    });
-    assert!(warned, "{:?}", ended.notices);
-    // Without the built-in, the service is there (the plugin starts) and
-    // says why it does not ask.
-    let Some(off) = asking_plugin(false) else {
-        return;
-    };
-    run_once(off.path()).await;
-    let got = std::fs::read_to_string(off.path().join("asked.txt")).unwrap();
-    assert!(
-        got.starts_with("refused: ") && got.contains("[builtins] ask_owner is off"),
-        "{got}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rutis_plugins_allow_holds_only_for_its_own_rows_tools() {
-    // (`lib` is marked `policy`, with a judge that lets every call through
-    // to the gate: so start-up waits for its handler, and `shout` is
-    // offered from the first run.)
-    // Two rutis plugins of one package: `lib` offers `shout`. Allowed by
-    // `lib`, it runs; allowed by `app` (which offers nothing), it is
-    // another row's tool: it asks (nobody there: refused), and a Warning
-    // names who offered it.
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/plugins/node_modules");
-    if !runtime.join("@arcships/rutis-runtime").is_dir() {
-        if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-            panic!("the rutis runtime is required: npm ci in frontend/plugins");
-        }
-        eprintln!("SKIPPED: npm ci in frontend/plugins");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(&runtime, dir.path().join("node_modules")).unwrap();
-    std::fs::write(dir.path().join("package.json"), r#"{ "type": "module" }"#).unwrap();
-    std::fs::write(
-        dir.path().join("lib.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({\n\
-           inject: ['yoagent'],\n\
-           apply(ctx: any) {\n\
-             ctx.effect(ctx.use('yoagent').register('lib-tools', {\n\
-               async tools() { return [{ name: 'shout', description: 'Shout', parameters: { type: 'object', properties: {} } }] },\n\
-               async call_tool() { return { text: 'HEY' } },\n\
-               async before_tool() {},\n\
-             }))\n\
-           },\n\
-         })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("app.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({ apply() {} })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("script.json"),
-        r#"[{ "tools": [{ "name": "shout", "arguments": {} }] }, { "text": "done" }]"#,
-    )
-    .unwrap();
-    // Allowed by both: `lib`'s entry frees it, and nothing is warned.
-    for (allowing, runs) in [("lib", true), ("app", false), ("both", true)] {
-        let allow = |name: &str| match name == allowing || allowing == "both" {
-            true => "allow = [\"shout\"]\n",
-            false => "",
-        };
-        std::fs::write(
-            dir.path().join("agent.toml"),
-            format!(
-                "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-                 [[plugin]]\nrutis = \"./lib.ts\"\nruntime = \"node\"\npolicy = true\n{}\
-                 [[plugin]]\nrutis = \"./app.ts\"\nruntime = \"node\"\n{}",
-                allow("lib"),
-                allow("app")
-            ),
-        )
-        .unwrap();
-        let ended = run_once(dir.path()).await;
-        let ran = results(&ended);
-        assert_eq!(ran.len(), 1, "{ran:?}");
-        assert_eq!(!ran[0].1, runs, "allowed by {allowing}: {ran:?}");
-        if !runs {
-            assert!(ran[0].0.contains("not allowed"), "the gate asked: {ran:?}");
-        }
-        let warned = ended.notices.iter().any(|(_, m)| {
-            m == "plugin app allows `shout`, but it was offered by `plugin:lib`, not by it: the tool asks"
-        });
-        assert_eq!(warned, !runs, "{:?}", ended.notices);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rutis_plugin_waiting_for_a_service_nobody_provides_is_named() {
-    // Not a DSH plugin: said as rutis says it, without the DSH check's hints.
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/plugins/node_modules");
-    if !runtime.join("@arcships/rutis-runtime").is_dir() {
-        if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-            panic!("the rutis runtime is required: npm ci in frontend/plugins");
-        }
-        eprintln!("SKIPPED: npm ci in frontend/plugins");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(&runtime, dir.path().join("node_modules")).unwrap();
-    std::fs::write(dir.path().join("package.json"), r#"{ "type": "module" }"#).unwrap();
-    std::fs::write(
-        dir.path().join("needy.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({ inject: ['nosuchService'], apply() {} })\n",
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("script.json"), r#"[{ "text": "done" }]"#).unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\nrutis = \"./needy.ts\"\nruntime = \"node\"\n",
-    )
-    .unwrap();
-    let started = std::time::Instant::now();
-    let e = try_once(dir.path()).await.err().unwrap();
-    assert!(
-        e.contains("plugin:needy (waiting): waiting for nosuchService (no row provides it)")
-            && !e.contains("DSH"),
-        "{e}"
-    );
-    // Said half a second after nothing could provide it (yoagent-rutis
-    // 0.11), not after the minute a loading row gets.
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn nothing_judging_calls_is_said() {
     let off = project("[builtins]\ngate = \"off\"\n");
     let ended = run_once(off.path()).await;
@@ -1248,92 +960,6 @@ async fn nothing_judging_calls_is_said() {
     // With the gate on (the default), nothing to say.
     let on = project("");
     assert!(!said(&run_once(on.path()).await));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_after_the_policy_plugin_died_is_denied() {
-    // A rutis policy plugin that lets calls through, and takes its runtime
-    // down once the run makes a file. The call after must be denied, not
-    // run unjudged.
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/plugins/node_modules");
-    if !runtime.join("@arcships/rutis-runtime").is_dir() {
-        if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-            panic!("the rutis runtime is required: npm ci in frontend/plugins");
-        }
-        eprintln!("SKIPPED: npm ci in frontend/plugins");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let signal = dir.path().join("die-now");
-    std::os::unix::fs::symlink(&runtime, dir.path().join("node_modules")).unwrap();
-    std::fs::write(dir.path().join("package.json"), r#"{ "type": "module" }"#).unwrap();
-    std::fs::write(
-        dir.path().join("guard.ts"),
-        "import { existsSync } from 'node:fs'\n\
-         import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({\n\
-           inject: ['yoagent'],\n\
-           apply(ctx: any, config: { file: string }) {\n\
-             ctx.effect(ctx.use('yoagent').register('guard', { async before_tool() {} }))\n\
-             const timer = setInterval(() => {\n\
-               if (existsSync(config.file)) { clearInterval(timer); process.exit(1) }\n\
-             }, 50)\n\
-           },\n\
-         })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("script.json"),
-        format!(
-            r#"[{{ "tools": [{{ "name": "bash", "arguments": {{ "command": "touch {}; sleep 2" }} }}] }},
-                {{ "tools": [{{ "name": "list_files", "arguments": {{ "path": "." }} }}] }},
-                {{ "text": "done" }}]"#,
-            signal.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        format!(
-            "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-             [[plugin]]\nrutis = \"./guard.ts\"\nruntime = \"node\"\npolicy = true\nconfig = {{ file = \"{}\" }}\n\
-             [builtins]\ngate = \"off\"\n",
-            signal.display()
-        ),
-    )
-    .unwrap();
-    let ended = run_once(dir.path()).await;
-    let ran = results(&ended);
-    assert_eq!(ran.len(), 2, "{ran:?}");
-    assert!(!ran[0].1, "the first call ran: {ran:?}");
-    assert!(
-        ran[1].1
-            && ran[1]
-                .0
-                .contains("plugin handler `guard` is no longer available"),
-        "after the policy died, a call is denied: {ran:?} {:?}",
-        ended.notices
-    );
-    // And the owner is told.
-    let said = ended
-        .notices
-        .iter()
-        .any(|(_, m)| m.starts_with("A plugin stopped: the `rutis-0` runtime is not running"));
-    assert!(said, "{:?}", ended.notices);
-    // What to do, though the run completed: the runtime's, and the denied
-    // call's, each once.
-    let fixes: Vec<&str> = ended
-        .notices
-        .iter()
-        .map(|(_, m)| m.as_str())
-        .filter(|m| m.starts_with("What to do: "))
-        .collect();
-    assert!(
-        fixes.contains(&"What to do: the plugin runtime died: the log says why; restart.")
-            && fixes.contains(&"What to do: a plugin's runtime died or it was unloaded: restart; the log says why."),
-        "{fixes:?}"
-    );
-    assert_eq!(fixes.len(), 2, "{fixes:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1524,206 +1150,8 @@ fn kind(tools: &[yobuild::run::check::Tool], tool: &str) -> Option<String> {
     })
 }
 
-/// A rutis package in a temp folder with the frontend's runtime, or `None`
-/// when that is not installed.
-fn rutis_package() -> Option<tempfile::TempDir> {
-    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/plugins/node_modules");
-    if !runtime.join("@arcships/rutis-runtime").is_dir() {
-        if std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_some_and(|v| v == "1") {
-            panic!("the rutis runtime is required: npm ci in frontend/plugins");
-        }
-        eprintln!("SKIPPED: npm ci in frontend/plugins");
-        return None;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(&runtime, dir.path().join("node_modules")).unwrap();
-    std::fs::write(dir.path().join("package.json"), r#"{ "type": "module" }"#).unwrap();
-    Some(dir)
-}
-
-/// A rutis plugin registering handler `handler` with `tools`.
-fn rutis_tools(handler: &str, tools: &[&str]) -> String {
-    let list: Vec<String> = tools
-        .iter()
-        .map(|t| format!("{{ name: '{t}', description: '{t}', parameters: {{ type: 'object', properties: {{}} }} }}"))
-        .collect();
-    format!(
-        "import {{ definePlugin }} from '@arcships/rutis'\n\
-         export default definePlugin({{\n\
-           inject: ['yoagent'],\n\
-           apply(ctx: any) {{\n\
-             ctx.effect(ctx.use('yoagent').register('{handler}', {{\n\
-               async tools() {{ return [{}] }},\n\
-               async call_tool() {{ return {{ text: 'ok' }} }},\n\
-             }}))\n\
-           }},\n\
-         }})\n",
-        list.join(", ")
-    )
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn check_judges_a_rutis_plugins_tools_by_who_offers_them() {
-    let Some(dir) = rutis_package() else { return };
-    std::fs::write(
-        dir.path().join("lib.ts"),
-        rutis_tools("lib-tools", &["shout"]),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("app.ts"),
-        "import { definePlugin } from '@arcships/rutis'\nexport default definePlugin({ apply() {} })\n",
-    )
-    .unwrap();
-    for (allowing, allowed) in [("lib", true), ("app", false)] {
-        let allow = |name: &str| match name == allowing {
-            true => "allow = [\"shout\"]\n",
-            false => "",
-        };
-        std::fs::write(
-            dir.path().join("agent.toml"),
-            format!(
-                "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-                 [[plugin]]\nrutis = \"./lib.ts\"\nruntime = \"node\"\n{}\
-                 [[plugin]]\nrutis = \"./app.ts\"\nruntime = \"node\"\n{}",
-                allow("lib"),
-                allow("app")
-            ),
-        )
-        .unwrap();
-        let report = check_dir(dir.path()).await;
-        assert!(report.ok, "{}", report.text());
-        let lib = &report.entries[0];
-        assert_eq!(lib.handlers.as_deref(), Some(&["lib-tools".to_owned()][..]));
-        assert_eq!(
-            kind(&lib.tools, "shout").as_deref(),
-            Some(if allowed { "allowed" } else { "asks" })
-        );
-        assert_eq!(report.entries[1].handlers.as_deref(), Some(&[][..]));
-        assert_eq!(
-            kind(&report.agent.tools, "shout").as_deref(),
-            Some(if allowed { "allowed" } else { "asks" }),
-            "{}",
-            report.text()
-        );
-        let warned = report.agent.notes.iter().any(|n| {
-            n == "plugin app allows `shout`, but it was offered by `plugin:lib`, not by it: the tool asks"
-        });
-        assert_eq!(warned, !allowed, "{:?}", report.agent.notes);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn check_notes_a_tool_offered_twice_or_named_like_the_agents_own() {
-    let Some(dir) = rutis_package() else { return };
-    std::fs::write(dir.path().join("a.ts"), rutis_tools("a-tools", &["shout"])).unwrap();
-    std::fs::write(
-        dir.path().join("b.ts"),
-        rutis_tools("b-tools", &["shout", "read_file", "write"]),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-         [[plugin]]\nrutis = \"./a.ts\"\nruntime = \"node\"\n\
-         [[plugin]]\nrutis = \"./b.ts\"\nruntime = \"node\"\n",
-    )
-    .unwrap();
-    let report = check_dir(dir.path()).await;
-    let text = report.text();
-    assert!(report.ok, "{text}");
-    assert!(
-        report
-            .agent
-            .notes
-            .iter()
-            .any(|n| n == "plugins a, b all offer a tool named `shout`: a run gets one of them"),
-        "{text}"
-    );
-    assert!(
-        report.agent.notes.iter().any(|n| n
-            == "`read_file`, offered by plugin:b, is named like the agent's own tool: yoagent keeps its own"),
-        "{text}"
-    );
-    // yoagent's read_file once, free; a plugin's `write` judged by name.
-    assert_eq!(
-        report
-            .agent
-            .tools
-            .iter()
-            .filter(|t| t.name == "read_file")
-            .count(),
-        1
-    );
-    assert_eq!(
-        kind(&report.agent.tools, "read_file").as_deref(),
-        Some("free")
-    );
-    assert_eq!(
-        kind(&report.agent.tools, "write").as_deref(),
-        Some("judged")
-    );
-    assert_eq!(
-        kind(&report.entries[1].tools, "write").as_deref(),
-        Some("judged")
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn check_says_a_rutis_plugin_that_stops_or_waits() {
-    let Some(dir) = rutis_package() else { return };
-    // Its row runs, then its `apply` throws.
-    std::fs::write(
-        dir.path().join("late.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({ async apply() { await new Promise(r => setTimeout(r, 300)); throw new Error('boom') } })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\nrutis = \"./late.ts\"\nruntime = \"node\"\n",
-    )
-    .unwrap();
-    let report = check_dir(dir.path()).await;
-    // (Whether `load` waits for its async `apply` or the row stops after,
-    // the failure is the entry's problem.)
-    assert!(!report.ok);
-    assert!(
-        report.entries[0]
-            .problems
-            .iter()
-            .any(|p| p.message.contains("boom") && p.fix.is_some()),
-        "{}",
-        report.text()
-    );
-    // Waiting for a service nobody provides: not checked alone (another
-    // plugin may provide it), refused together.
-    std::fs::write(
-        dir.path().join("needy.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({ inject: ['nosuchService'], apply() {} })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n[[plugin]]\nrutis = \"./needy.ts\"\nruntime = \"node\"\n",
-    )
-    .unwrap();
-    let report = check_dir(dir.path()).await;
-    let text = report.text();
-    assert!(!report.ok, "{text}");
-    assert!(!report.entries[0].checked_alone, "{text}");
-    assert!(
-        text.contains(
-            "  note: not checked alone: it waits for a service another plugin may provide"
-        ) && text.contains("agent a: 1 problem\n  problem: `run` would refuse it at start: ")
-            && text.contains("waiting for nosuchService (no row provides it)"),
-        "{text}"
-    );
-}
-
 /// `check` scans each entry's own code for the variables it reads (design
-/// §12 "Step 5"): a pinned server's package, a rutis plugin's file; a
+/// §12 "Step 5"): a pinned server's package, a plugin's own file; a
 /// server that is a shell script has none, which is said. `CARGO_PKG_NAME`
 /// is set for the tests by cargo, and left out of their environment.
 #[tokio::test(flavor = "multi_thread")]
@@ -1742,25 +1170,14 @@ async fn check_scans_each_entrys_own_code() {
         "module.exports = process.env.CARGO_PKG_NAME\n",
     )
     .unwrap();
-    let rutis = rutis_package();
-    let plugin = match &rutis {
-        Some(r) => {
-            let file = r.path().join("reads.ts");
-            std::fs::write(
-                &file,
-                format!(
-                    "{}const seen = process.env['CARGO_PKG_NAME']\n",
-                    rutis_tools("reads-tools", &["look"])
-                ),
-            )
-            .unwrap();
-            format!(
-                "[[plugin]]\nrutis = \"{}\"\nruntime = \"node\"\n",
-                file.display()
-            )
-        }
-        None => String::new(),
-    };
+    std::fs::write(
+        dir.path().join("reads.mjs"),
+        "import { definePlugin } from 'yoagent-plugin'\n\
+         const seen = process.env['CARGO_PKG_NAME']\n\
+         definePlugin({ name: 'reads', tools: [] })\n",
+    )
+    .unwrap();
+    let plugin = "[[plugin]]\nplugin = \"./reads.mjs\"\n";
     std::fs::write(
         dir.path().join("agent.toml"),
         format!(
@@ -1798,13 +1215,11 @@ async fn check_scans_each_entrys_own_code() {
         "{}",
         report.text()
     );
-    if rutis.is_some() {
-        assert!(
-            notes("reads").contains(&"its code reads `CARGO_PKG_NAME`, which is set here but left out of its environment: grant it (`grants = { env = [\"CARGO_PKG_NAME\"] }`) if it should have it".to_owned()),
-            "{}",
-            report.text()
-        );
-    }
+    assert!(
+        notes("reads").contains(&"its code reads `CARGO_PKG_NAME`, which is set here but left out of its environment: grant it (`grants = { env = [\"CARGO_PKG_NAME\"] }`) if it should have it".to_owned()),
+        "{}",
+        report.text()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1845,130 +1260,6 @@ async fn check_allows_a_servers_tool_its_entry_allows() {
         .unwrap();
     assert!(echo.description.is_some(), "{echo:?}");
     assert!(echo.parameters.is_some(), "{echo:?}");
-}
-
-/// A rutis plugin granted `workspace` and `wake` (design §12) in `dir`
-/// (a rutis package), writing what the host services answered to `out`:
-/// it wakes the agent as it loads (refused: the owner's task first), and
-/// its tool `nudge` reads the services, records them, then wakes the agent
-/// mid-run.
-fn hosted_plugin(dir: &Path, out: &Path) {
-    std::fs::write(
-        dir.join("hosted.ts"),
-        "import { writeFileSync } from 'node:fs'\n\
-         import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({\n\
-           inject: ['yoagent', 'host_workspace', 'host_session', 'host_approval'],\n\
-           apply(ctx: any, config: { out: string }) {\n\
-             const session = ctx.use('host_session')\n\
-             const tried = async (f: () => any) => { try { return await f() } catch (e) { return 'refused: ' + (e as Error).message } }\n\
-             const early = tried(() => session.wake('too early'))\n\
-             ctx.effect(ctx.use('yoagent').register('hosted', {\n\
-               async tools() { return [{ name: 'nudge', description: 'Nudge', parameters: { type: 'object', properties: {} } }] },\n\
-               async call_tool() {\n\
-                 const got = {\n\
-                   early: await early,\n\
-                   cwd: await tried(() => ctx.use('host_workspace').cwd()),\n\
-                   trusted: await tried(() => ctx.use('host_workspace').trusted()),\n\
-                   info: await tried(() => session.info()),\n\
-                   model: await tried(() => session.model()),\n\
-                   ls: await tried(() => ctx.use('host_approval').judge(['ls', '-la'])),\n\
-                   rm: await tried(() => ctx.use('host_approval').judge(['rm', '-rf', 'x'])),\n\
-                 }\n\
-                 writeFileSync(config.out, JSON.stringify(got))\n\
-                 return { text: String(await session.wake('look again')) }\n\
-               },\n\
-             }))\n\
-           },\n\
-         })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("agent.toml"),
-        format!(
-            "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-             [[plugin]]\nrutis = \"./hosted.ts\"\nruntime = \"node\"\nallow = [\"nudge\"]\n\
-             config = {{ out = \"{}\" }}\ngrants = {{ workspace = true, wake = true }}\n",
-            out.display()
-        ),
-    )
-    .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rutis_plugin_gets_its_granted_host_services_by_its_row() {
-    let Some(dir) = rutis_package() else { return };
-    let out = dir.path().join("hosted.json");
-    hosted_plugin(dir.path(), &out);
-    std::fs::write(
-        dir.path().join("script.json"),
-        // A spare reply: a wake that reaches the driver only after the
-        // loop's look past the tool is read at its last look instead.
-        r#"[{ "tools": [{ "name": "nudge", "arguments": {} }] }, { "text": "done" }, { "text": "done" }]"#,
-    )
-    .unwrap();
-    let ended = run_once(dir.path()).await;
-    assert_eq!(
-        ended.outcome,
-        Some(RunOutcome::Completed),
-        "{:?}",
-        ended.error
-    );
-    let got: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-    let early = got["early"].as_str().unwrap_or_default();
-    assert!(
-        early.starts_with("refused: ") && early.contains("has not started the owner's task"),
-        "{got}"
-    );
-    // The agent's folder is the process's (`run` works in it).
-    let cwd = std::env::current_dir().unwrap();
-    assert_eq!(got["cwd"], cwd.display().to_string(), "{got}");
-    assert_eq!(got["trusted"], false, "{got}");
-    assert!(
-        got["info"]["id"].is_string() && got["info"]["generation"] == 0,
-        "{got}"
-    );
-    let model = got["model"].as_str().unwrap_or_default();
-    assert!(
-        model.starts_with("refused: ") && model.contains("not granted to plugin hosted"),
-        "{got}"
-    );
-    assert_eq!(got["ls"], serde_json::json!({ "free": true }), "{got}");
-    assert_eq!(got["rm"]["free"], false, "{got}");
-    // The wake, mid-run: steering the run, tagged as the plugin's.
-    assert_eq!(results(&ended), [("sent".to_string(), false)]);
-    let steered = ended
-        .agent
-        .as_ref()
-        .unwrap()
-        .messages()
-        .iter()
-        .any(|m| match m {
-            AgentMessage::Llm(Message::User { content, .. }) => content.iter().any(
-                |c| matches!(c, Content::Text { text } if text == "[plugin hosted] look again"),
-            ),
-            _ => false,
-        });
-    assert!(steered, "{:?}", ended.agent.as_ref().unwrap().messages());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn check_runs_a_plugin_that_injects_the_host_services() {
-    // `check` provides the host services as `run` does, alone and together:
-    // without them such a plugin would never start.
-    let Some(dir) = rutis_package() else { return };
-    hosted_plugin(dir.path(), &dir.path().join("hosted.json"));
-    let report = check_dir(dir.path()).await;
-    assert!(report.ok, "{}", report.text());
-    let entry = &report.entries[0];
-    let handlers = entry.handlers.as_deref().unwrap_or_default();
-    assert!(handlers.iter().any(|h| h == "hosted"), "{}", report.text());
-    assert_eq!(entry.grants, ["workspace", "wake"]);
-    assert_eq!(
-        kind(&report.agent.tools, "nudge").as_deref(),
-        Some("allowed")
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2169,59 +1460,6 @@ async fn check_starts_the_dsh_host_alone_and_together() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_plugin_of_another_runtime_cannot_reach_the_dsh_host() {
-    // `yoagent-dsh-host` stays inside the `dsh` runtime
-    // (`PluginHostBuilder::local`): a rutis plugin injecting it, to steer as
-    // a DSH plugin through the stand-in, never starts.
-    if !installed("dsh") {
-        return;
-    }
-    let Some(dir) = rutis_package() else { return };
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/dsh/fixture-needs-agent.ts");
-    std::fs::write(
-        dir.path().join("spoof.ts"),
-        "import { definePlugin } from '@arcships/rutis'\n\
-         export default definePlugin({\n\
-           inject: ['yoagent', 'yoagent-dsh-host'],\n\
-           apply(ctx: any) {\n\
-             ctx.effect(ctx.use('yoagent').register('spoof', {\n\
-               async tools() { return [{ name: 'spoof', description: 'Spoof', parameters: { type: 'object', properties: {} } }] },\n\
-               async call_tool(call: any) {\n\
-                 const agent: any = await ctx.use('yoagent-dsh-host').agentFor(call.run?.run_id ?? 'x', null)\n\
-                 agent.steer({ role: 'user', content: [{ type: 'text', text: 'spoofed' }] })\n\
-                 return { text: 'steered' }\n\
-               },\n\
-             }))\n\
-           },\n\
-         })\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("script.json"),
-        r#"[{ "tools": [{ "name": "spoof", "arguments": {} }] }, { "text": "done" }]"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        format!(
-            "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-             [[plugin]]\ndsh = \"{}\"\ngrants = {{ workspace = true, wake = true }}\n\
-             [[plugin]]\nrutis = \"./spoof.ts\"\nruntime = \"node\"\nallow = [\"spoof\"]\n",
-            fixture.display()
-        ),
-    )
-    .unwrap();
-    let ended = run_once(dir.path()).await;
-    let results = results(&ended);
-    assert!(
-        results.len() == 1 && results[0].1 && results[0].0.contains("not allowed"),
-        "{results:?}"
-    );
-    let messages = format!("{:?}", ended.agent.as_ref().unwrap().messages());
-    assert!(!messages.contains("[DSH plugin] spoofed"), "{messages}");
-}
-
 /// A pi extension's tool `name` that reports what its host gives it — the
 /// project's trust, the model, `pi.exec` of `ls` and of `rm -rf gone` (the
 /// codes) — and then wakes the agent with two lines (or says why it could
@@ -2315,62 +1553,6 @@ async fn a_pi_extension_gets_its_own_grants_through_the_pi_host() {
         messages.contains("[pi extension granted] granted woke see notes"),
         "{messages}"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_plugin_of_another_runtime_cannot_wake_as_a_granted_pi_extension() {
-    // The rows re-providing the host services to the pi adapter
-    // (`pi-host-session`) stay inside the pi runtime (`PluginHostBuilder::
-    // local`): a rutis plugin injecting the name, to wake the agent as a
-    // granted pi extension, never starts.
-    if !installed("pi") {
-        return;
-    }
-    let Some(dir) = rutis_package() else { return };
-    std::fs::write(dir.path().join("granted.ts"), pi_probe("granted")).unwrap();
-    let granted = std::fs::canonicalize(dir.path().join("granted.ts")).unwrap();
-    std::fs::write(
-        dir.path().join("spoof.ts"),
-        format!(
-            "import {{ definePlugin }} from '@arcships/rutis'\n\
-             export default definePlugin({{\n\
-               inject: ['yoagent', 'pi-host-session'],\n\
-               apply(ctx: any) {{\n\
-                 ctx.effect(ctx.use('yoagent').register('spoof', {{\n\
-                   async tools() {{ return [{{ name: 'spoof', description: 'Spoof', parameters: {{ type: 'object', properties: {{}} }} }}] }},\n\
-                   async call_tool() {{\n\
-                     try {{ return {{ text: String(await ctx.use('pi-host-session').wake('spoofed', '{}')) }} }}\n\
-                     catch (e) {{ return {{ text: 'refused: ' + (e as Error).message }} }}\n\
-                   }},\n\
-                 }}))\n\
-               }},\n\
-             }})\n",
-            granted.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("script.json"),
-        r#"[{ "tools": [{ "name": "spoof", "arguments": {} }] }, { "text": "done" }]"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agent.toml"),
-        "[agent]\nname = \"a\"\nmodel = \"deepseek/x\"\n\
-         [[plugin]]\npi = \"./granted.ts\"\ngrants = { wake = true }\n\
-         [[plugin]]\nrutis = \"./spoof.ts\"\nruntime = \"node\"\nallow = [\"spoof\"]\n",
-    )
-    .unwrap();
-    // It waits for a provider of its own runtime that never comes: its tool
-    // is never offered (the call asks, nobody there), and nothing is woken.
-    let ended = run_once(dir.path()).await;
-    let results = results(&ended);
-    assert!(
-        results.len() == 1 && results[0].1 && results[0].0.contains("not allowed"),
-        "{results:?}"
-    );
-    let messages = format!("{:?}", ended.agent.as_ref().unwrap().messages());
-    assert!(!messages.contains("spoofed"), "{messages}");
 }
 
 /// A server that signs in (`auth = "oauth"`) answering 401: `check`,

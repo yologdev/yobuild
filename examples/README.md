@@ -30,8 +30,6 @@ cargo run -- run examples/minimal.toml --scripted examples/scripts/minimal.json 
 
 Each is checked in CI as its demo ran (`tests/cli_test.rs`): the handoff agent asks without waiting and a test answers over the page, which starts its second run; the coding agent's policy blocks `rm -rf build` with nobody there; the minimal one reads.
 
-`coding_agent.rs` is still here too: the coding agent with `--watch` (plugins reloaded when their files change), which a manifest cannot say yet.
-
 ## The handoff agent
 
 You give it a task (research, writing, planning or code) and walk away. It plans, works and asks you only what is yours to decide, without waiting for the answer. Every run ends with a report and the facts the host measured.
@@ -61,24 +59,23 @@ Most agents assume you are watching them. A handoff agent assumes you are not:
 
 ### The stack
 
-One Rust process holds the agent. Three Node processes host the plugins, each a [rutis](https://github.com/arcships/rutis) runtime:
+One Rust process holds the agent. Each plugin is a Node process of its own, speaking yoagent's plugin protocol (`yoagent-plugins`):
 
 ```
-Rust process (21 MB)
+Rust process
 ├─ yoagent ──────────── the loop: model streaming, tool calls, limits, extensions
-│    ├─ tools ───────── yoagent's built-ins (bash, files, search) + ask_owner (this example)
-│    └─ extensions ──── Gate, Report, Facts (yobuild::builtins), Budget (when the model is priced),
-│                       the rutis bridge (every plugin below, as one extension)
-├─ yoagent-rutis ────── the bridge: plugins' tools, policies, prompt notes → yoagent hooks
-├─ yobuild::frontend ── Session (one agent, many frontends), protocol, web server (axum + WebSocket)
+│    ├─ tools ───────── yoagent's built-ins (bash, files, search) + ask_owner
+│    └─ extensions ──── each plugin process (one extension each), then Gate, Report, Facts
+│                       (yobuild::builtins), Budget (when the model is priced)
+├─ yoagent-plugins ──── a plugin process's tools and hooks → yoagent's Extension
+├─ yobuild::frontend ── Session (one agent, many frontends), protocol, web server (axum + WebSocket),
+│                       and the page's UI plugins (todo-plan: the plan drawn in the page)
 └─ model ───────────── DeepSeek (deepseek-flash) over its OpenAI-compatible API
 
-Node runtime "pi"      ── pi adapter + host-ui  runs pi extensions unchanged
-                          └─ @juicesharp/rpiv-todo   the plan (`todo` tool)
-Node runtime "dsh"     ── DSH adapter + host-dialogs, DSH's core packages
-                          └─ dsh-free-search         web search (no API key)
-Node runtime "rutis-0" ── todo-plan              draws the plan in the page
-                          (a rutis plugin runs in its own package's runtime: frontend/plugins)
+Node process (pi host)  ── the pi adapter           runs pi extensions unchanged
+                           └─ @juicesharp/rpiv-todo    the plan (`todo` tool)
+Node process (DSH host) ── a small Cordis host, the DSH adapter, DSH's core packages
+                           └─ dsh-free-search          web search (no API key)
 ```
 
 The browser page is plain HTML and JavaScript, served by the Rust process. Any number of tabs and phones can share one session.
@@ -90,8 +87,8 @@ The browser page is plain HTML and JavaScript, served by the Rust process. Any n
 | [`@juicesharp/rpiv-todo`](https://www.npmjs.com/package/@juicesharp/rpiv-todo) | pi (npm, ~207k downloads a month) | 2.12.0 | unchanged | the `todo` tool, its plan |
 | [`dsh-free-search`](https://www.npmjs.com/package/dsh-free-search) | DSH (npm) | 0.8.1 | unchanged | its search tools (with this config, 7: `multi_search`, `research`, …; allowed by name) and prompt guidance |
 | `@deepseek-ai/dsh-web`, `dsh-system-prompt`, `dsh-tools` | DSH core | 0.2.0-rc.2 | unchanged | the services DSH plugins expect |
-| `frontend/plugins/todo-plan.ts` | rutis (a UI plugin of the frontend) | — | ours | the plan drawn as a checklist in the page |
-| pi adapter, `host-ui.ts`, DSH adapter, `host-dialogs.ts` | rutis (yoagent-rutis) | — | ours | pi and DSH plugins as yoagent tools, policies and dialogs |
+| `yobuild:todo-plan` | a UI plugin of the page, built in | — | ours | the plan drawn as a checklist in the page |
+| pi adapter and pi host, DSH adapter and DSH host | yobuild (`adapters/`, `builder/`) | — | ours | pi and DSH plugins as yoagent tools, policies and dialogs |
 | `AskOwner`, `Gate`, `Report`, `Facts`, `Scratch` | `yobuild::builtins` (Rust) | — | ours | asking without waiting; the approval gate; the report check; the facts; a scratch folder |
 
 Those from pi and DSH are installed from npm and loaded as published. The adapters translate:
@@ -104,11 +101,11 @@ What does not map (pi's `/todos` command, a keyboard shortcut) is reported at in
 ### How a tool call travels
 
 1. The model asks for `write_file` on `notes.md`.
-2. yoagent's loop calls `before_tool` on every extension. The rutis bridge forwards it to the pi adapter in its Node runtime, which runs pi's `tool_call` handlers.
+2. yoagent's loop calls `before_tool` on every extension. Each plugin process is one: the pi plugin's forwards it to the pi adapter, which runs pi's `tool_call` handlers.
 3. The gate (`yobuild::builtins::Gate`, in Rust) sees a new file, which it allows; for an existing file it would ask you first. `ToolExecutionStart` is sent only after this step.
 4. The loop runs the tool in Rust. The result goes back through `after_tool`, then to the page, then to the next model request.
 
-A pi tool such as `todo` makes the same trip, and then runs in the pi runtime.
+A pi tool such as `todo` makes the same trip, and then runs in the pi plugin's process.
 
 ### Performance
 

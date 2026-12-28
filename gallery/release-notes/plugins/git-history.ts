@@ -4,7 +4,7 @@
 // the agent works in. Read-only by construction: only git subcommands that
 // read, no pager, no optional locks (no refreshed index), and the config that
 // could run a program or change the output turned off.
-import { definePlugin } from '@arcships/rutis'
+import { definePlugin } from 'yoagent-plugin'
 import { execFile } from 'node:child_process'
 
 const GIT = [
@@ -135,43 +135,39 @@ async function releaseCommits(cwd: string, since: string | undefined, signal?: A
   return { text }
 }
 
-export default definePlugin({
-  inject: ['yoagent', 'host_workspace'],
-  apply(ctx: any) {
-    ctx.effect(ctx.use('yoagent').register('git-history', {
-      async tools() {
-        return [{
-          name: 'release_commits',
-          description: 'The commits since the last version tag (vX.Y.Z) of the repository the agent works in, newest first: '
-            + 'each with its hash, date, author, subject, body and changed files. Without `since`, it takes the highest '
-            + 'version tag in HEAD\'s history, and says so; with no such tag, every commit. It also lists the tags it left out. Read-only.',
-          parameters: {
-            type: 'object',
-            properties: {
-              since: { type: 'string', description: 'A version tag (v1.2.3) to start after, instead of the last one.' },
-            },
-            additionalProperties: false,
-          },
-        }]
+const refused = (text: string) => ({ content: [{ type: 'text', text }], is_error: true })
+
+definePlugin({
+  name: 'git-history',
+  tools: [{
+    name: 'release_commits',
+    description: 'The commits since the last version tag (vX.Y.Z) of the repository the agent works in, newest first: '
+      + 'each with its hash, date, author, subject, body and changed files. Without `since`, it takes the highest '
+      + 'version tag in HEAD\'s history, and says so; with no such tag, every commit. It also lists the tags it left out. Read-only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        since: { type: 'string', description: 'A version tag (v1.2.3) to start after, instead of the last one.' },
       },
-      async call_tool(call: any) {
-        if (call.tool !== 'release_commits') return { text: `unknown tool ${JSON.stringify(call.tool)}`, is_error: true }
-        const args = call.args ?? {}
-        if (typeof args !== 'object' || Array.isArray(args)) return { text: 'the arguments must be an object', is_error: true }
-        const extra = Object.keys(args).filter(k => k !== 'since')
-        if (extra.length) return { text: `unknown argument(s): ${extra.join(', ')} (it takes only \`since\`)`, is_error: true }
-        const since = args.since
-        if (since !== undefined && since !== null && (typeof since !== 'string' || !VERSION.test(since))) {
-          return { text: `not a version tag (v1.2.3): ${JSON.stringify(since)}`, is_error: true }
-        }
-        const cwd = await ctx.use('host_workspace').cwd()
-        try {
-          return await releaseCommits(cwd, since ?? undefined, call.signal)
-        } catch (e: any) {
-          if (e instanceof GitFailed) return { text: e.message, is_error: true }
-          throw e
-        }
-      },
-    }))
-  },
+      additionalProperties: false,
+    },
+    async execute(given: any, ctx: any) {
+      const args = given ?? {}
+      if (typeof args !== 'object' || Array.isArray(args)) return refused('the arguments must be an object')
+      const extra = Object.keys(args).filter(k => k !== 'since')
+      if (extra.length) return refused(`unknown argument(s): ${extra.join(', ')} (it takes only \`since\`)`)
+      const since = args.since
+      if (since !== undefined && since !== null && (typeof since !== 'string' || !VERSION.test(since))) {
+        return refused(`not a version tag (v1.2.3): ${JSON.stringify(since)}`)
+      }
+      const cwd = (await ctx.host.call('workspace.cwd')).value
+      try {
+        const found: any = await releaseCommits(cwd, since ?? undefined, ctx.signal)
+        return found.is_error ? refused(found.text) : found.text
+      } catch (e: any) {
+        if (e instanceof GitFailed) return refused(e.message)
+        throw e
+      }
+    },
+  }],
 })

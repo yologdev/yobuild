@@ -31,7 +31,8 @@ names:
 - **a model** (any provider yoagent knows), and limits on what a run may
   spend;
 - **plugins**, taken unchanged from the ecosystems that publish them: pi
-  extensions, DeepSeek Harness (DSH) plugins and rutis plugins;
+  extensions and DeepSeek Harness (DSH) plugins — and small plugins of
+  your own;
 - **MCP servers**, as found on npm or anywhere;
 - **yobuild's built-ins**: questions to you that do not block the run, a
   required report, facts the host measures, an approval gate, a scratch
@@ -174,18 +175,6 @@ web = true
   (`hooks = "./hooks.json"`) run unchanged: a script that gets a tool
   call as JSON and allows or blocks it by its exit code judges this
   agent's calls too.
-- **rutis plugins** (`rutis = "./plugin.ts"`, `runtime = "node"`) are
-  plugins of your own, in TypeScript. One lives in its own npm package:
-  - the nearest folder above it with a `package.json`, which must be
-    `"type": "module"` for a `.ts` plugin;
-  - with `@arcships/rutis-runtime` installed there at the version
-    yobuild's runtimes use, 0.20.0, and the SDK it imports,
-    `@arcships/rutis`, at the same version (`npm install
-    @arcships/rutis@0.20.0 @arcships/rutis-runtime@0.20.0`, with
-    `--ignore-scripts` if you like; `npm ci --ignore-scripts` where the
-    package has its lock, as an agent copied by `yobuild new --from`
-    does). Without the runtime, `run` and `check` refuse before anything
-    starts, naming the command.
 - **Plugins as programs** (`plugin = "./guard.mjs"`, `./calc.py`, or an
   executable) are the simplest plugin of your own: one file that runs as
   a process and speaks yoagent's plugin protocol. Nothing to install —
@@ -194,7 +183,10 @@ web = true
   can offer tools and judge or change the run through hooks; what it may
   ask of yobuild is what its `grants` name.
 - **yobuild's own plugins** are named, not given a path (the first two
-  only draw on the page: nothing is installed or started for them):
+  only draw on the page: nothing is installed or started for them; `rutis`
+  is the key they are named by — a rutis plugin of your own,
+  `rutis = "./file"`, no longer loads since 0.4: write it as a plugin
+  program, above):
   - `rutis = "yobuild:todo-plan"` draws a plan on the page;
   - `rutis = "yobuild:search-links"` turns search results into links;
   - `pi = "yobuild:confirm-dangerous"` is a pi approval policy.
@@ -228,7 +220,7 @@ MCP server it lacks and load it for the session. It works like this:
 - **Someone must answer:** under `--once` it is refused.
 - **pi and DSH packages too:** with `kinds = ["mcp", "pi", "dsh"]` it
   can also find a pi or DSH package on npm and load it the same way. A
-  loaded package runs in a runtime of its own with its tools only: its
+  loaded package runs in a process of its own with its tools only: its
   hooks are not called, and it gets no grants, `config` or host
   services. One that needs those belongs in the manifest as a
   `[[plugin]]`, which the session's end prints. The gallery's

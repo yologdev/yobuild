@@ -1,14 +1,12 @@
 {
   "name": "yoagent-frontend-plugins",
   "private": true,
-  "description": "EXPERIMENTAL: the yoagent-frontend plugins \u2014 a terminal UI (pi-tui) on the frontend protocol, and browser UI plugins (search links, the todo plan).",
+  "description": "EXPERIMENTAL: yobuild's terminal UI (pi-tui) on the frontend protocol, its pi example policy, and the browser UI plugins (search links, the todo plan).",
   "type": "module",
   "engines": {
     "node": ">=22.19"
   },
   "dependencies": {
-    "@arcships/rutis": "0.20.0",
-    "@arcships/rutis-runtime": "0.20.0",
     "@earendil-works/pi-tui": "1.1.0"
   }
 }

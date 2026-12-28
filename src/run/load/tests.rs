@@ -849,7 +849,7 @@ async fn a_package_takes_no_arguments_and_needs_a_plugin_host() {
     );
     let why = refusal(&load, json!({ "package": "dsh-lint" })).await;
     assert!(
-        why.contains("this session runs no plugin host to load it in"),
+        why.contains("this session starts no plugins to load it beside"),
         "{why}"
     );
     assert_eq!(locked(&load.state).attempts, 2);
@@ -968,13 +968,13 @@ fn a_name_may_not_end_in_an_underscore() {
 
 /// A DSH package's start, as `load_plugin` makes it (a fixture file for
 /// the package's row: the stub registry has none of the DSH base's
-/// packages): a restricted runtime of its own on the DSH base, the base's
-/// rows, the package's and the adapter's, its handler registered tools
-/// only; one waiting for DSH's host services refused, naming them. Needs
+/// packages): a process of its own on the DSH base — the base's rows, the
+/// package's and the adapter's — with its tools only, listed as it
+/// starts; one waiting for DSH's host services refused, naming them. Needs
 /// the checkout's `adapters/dsh` (required with
 /// `YOAGENT_RUTIS_REQUIRE_RUNTIMES=1`).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dsh_package_starts_restricted_on_the_base_and_one_lacking_services_is_refused() {
+async fn a_dsh_package_starts_with_its_tools_only_and_one_lacking_services_is_refused() {
     let dsh = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/dsh");
     if !dsh.join("node_modules").is_dir() {
         assert!(
@@ -983,82 +983,41 @@ async fn a_dsh_package_starts_restricted_on_the_base_and_one_lacking_services_is
         );
         return;
     }
-    let root = crate::frontend::host::root().unwrap();
-    let bridge = yoagent_rutis::RutisBridge::install(&root).unwrap();
-    let host = crate::frontend::host::PluginHost::builder()
-        .share("yoagent")
-        .start(&root)
-        .await
-        .unwrap();
     let on = Plugins {
-        host: Arc::new(tokio::sync::Mutex::new(host)),
-        bridge: bridge.clone(),
         adapters: dsh.parent().unwrap().to_path_buf(),
+        home: None,
     };
     let (load, _driver, _dir) = tool(false);
-    let start = |runtime: &'static str, name: &'static str, fixture: &str| {
+    let start = |name: &'static str, fixture: &str| {
         let file = dsh.join(fixture).display().to_string();
         let row =
             crate::frontend::host::Row::new(format!("loaded:{name}:target"), &file).runtime("dsh");
-        let handler = format!("loaded-{name}-1");
         let (load, on, dsh) = (load.clone(), on.clone(), dsh.clone());
         async move {
-            let _loading = load.loaded.loading(&handler, name);
-            let mut remove = package::RemoveOnDrop::new(on.host.clone(), load.session.clone());
-            let found = package::Found::Dsh {
-                rows: vec![row],
-                modules: vec![file],
-            };
-            let started = load
-                .start_package(
-                    &on,
-                    runtime,
-                    &handler,
-                    &format!("loaded:{name}"),
-                    &dsh,
-                    found,
-                    name,
-                    &mut remove,
-                )
-                .await;
-            (started, remove, handler)
+            let found = package::Found::Dsh { rows: vec![row] };
+            load.start_package(&on, name, &dsh, found, name).await
         }
     };
-    let (started, remove, handler) = start("loaded-1", "echo", "fixture-tools.ts").await;
-    assert!(started.is_ok(), "{}", started.err().unwrap().message);
-    let info = bridge
-        .registry()
-        .handlers()
-        .into_iter()
-        .find(|h| h.name() == handler)
-        .expect("its adapter's handler");
-    assert!(info.restricted());
+    let started = match start("echo", "fixture-tools.ts").await {
+        Ok(started) => started,
+        Err(refused) => panic!("{}", refused.message),
+    };
+    let info = started.plugin.info();
     assert!(
-        !info.hooks().contains(&"before_model"),
+        info.tools().iter().any(|t| t.name == "fixture_echo"),
         "{:?}",
-        info.hooks()
+        info.tools().iter().map(|t| &t.name).collect::<Vec<_>>()
     );
-    assert_eq!(info.owner(), "loaded:echo");
-    remove.now().await;
-    // Removed: its handler gone with its runtime.
-    assert!(
-        !bridge
-            .registry()
-            .handlers()
-            .iter()
-            .any(|h| h.name() == handler),
-        "its handler outlived its runtime"
-    );
+    // Its tools only: no hook is asked of it.
+    assert!(info.hooks().is_empty(), "{:?}", info.hooks());
+    started.plugin.close(Duration::from_secs(8)).await;
+    assert!(started.plugin.exited().is_some());
 
-    let (started, _remove, handler) = start("loaded-2", "needy", "fixture-needs-services.ts").await;
-    let refusal = started.expect_err("refused");
+    let refusal = match start("needy", "fixture-needs-services.ts").await {
+        Ok(_) => panic!("started"),
+        Err(refusal) => refusal,
+    };
     assert!(matches!(refusal.level, NoticeLevel::Error));
-    // The runtime removed before the refusal returned.
-    assert!(!bridge
-        .registry()
-        .handlers()
-        .iter()
-        .any(|h| h.name() == handler));
     let message = refusal.message;
     assert!(
         message.starts_with("needy did not start: it waits for services nobody provides here (")
@@ -1066,11 +1025,10 @@ async fn a_dsh_package_starts_restricted_on_the_base_and_one_lacking_services_is
             && message.ends_with("a loaded DSH package gets none of DSH's host services"),
         "{message}"
     );
-    rutis::host::CtxHost::shutdown(&root).await.unwrap();
 }
 
-/// A name a package load started a runtime under is not given again this
-/// session (the late source keeps a run's tools by name): counted.
+/// A name a package load started a process under is not given again this
+/// session: counted.
 #[tokio::test]
 async fn a_name_an_earlier_package_load_used_is_not_given_again() {
     let (load, _driver, _dir) = tool(false);
@@ -1087,9 +1045,9 @@ async fn a_name_an_earlier_package_load_used_is_not_given_again() {
 
 /// A stopped package's tools are refused without asking, naming why; a
 /// running one's and a stopped server's are not (a server's leave at the
-/// next turn). The naming the bridge keeps holds `Loaded` weakly.
+/// next turn).
 #[test]
-fn a_stopped_packages_tools_are_refused_and_the_naming_holds_loaded_weakly() {
+fn a_stopped_packages_tools_are_refused() {
     let loaded = Loaded::default();
     let package = |kind, name: &str, stopped: Option<&str>| Kept {
         kind,
@@ -1113,26 +1071,4 @@ fn a_stopped_packages_tools_are_refused_and_the_naming_holds_loaded_weakly() {
     assert_eq!(loaded.refused("loud__other"), None);
     assert_eq!(loaded.refused("calm__shout"), None);
     assert_eq!(loaded.refused("srv__shout"), None);
-
-    // A load in progress names its handler's tools; a kept running one
-    // only those the owner saw; anything else nothing.
-    let naming = loaded.naming();
-    let guard = loaded.loading("h-1", "fresh");
-    assert_eq!(naming("h-1", "any").as_deref(), Some("fresh__any"));
-    drop(guard);
-    assert_eq!(naming("h-1", "any"), None);
-    locked(&loaded.0.lists).packages.push(Running {
-        name: "calm".into(),
-        runtime: "loaded-2".into(),
-        handler: "h-2".into(),
-        tools: vec!["shout".into()],
-    });
-    assert_eq!(naming("h-2", "shout").as_deref(), Some("calm__shout"));
-    assert_eq!(naming("h-2", "later"), None);
-    drop(loaded);
-    assert_eq!(
-        naming("h-2", "shout"),
-        None,
-        "Loaded kept alive by its naming"
-    );
 }

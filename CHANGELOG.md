@@ -8,7 +8,29 @@ locks it again (commit the new lock).
 ## Unreleased
 
 yobuild moves to current yoagent (0.28.4, from its repository until its
-next release). The DSH base is unchanged.
+next release) and off the rutis bridge: every plugin is now a process of
+its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
+
+- **Breaking: a rutis plugin of your own no longer loads.** `rutis =
+  "./file"` is refused when the manifest is read, saying what to do:
+  write the same tool with yobuild's plugin SDK (`import { definePlugin }
+  from "yoagent-plugin"`) and name it `plugin = "./file"`, without
+  `runtime` — one file, no npm package of its own, nothing to install
+  (the guide's "Plugins and servers"; the gallery's `release-notes`
+  agent was moved this way). `rutis = "yobuild:todo-plan"` and
+  `"yobuild:search-links"` work as before.
+- **Breaking, for the library:** `yobuild::run::run(options)` takes no
+  rutis root; `yobuild::frontend::host` no longer has `PluginHost`, and
+  `yobuild::frontend::services` only the `ui` questions.
+- **A package the agent loads itself** (`[extend]`, `load_plugin`) runs
+  in a process of its own, as a manifest's plugins do. Nothing changes
+  in what the owner is asked or what is offered (`<name>__<tool>`, each
+  call asking). A loaded pi package whose own policy judges calls by the
+  conversation has its tools' calls refused, saying so: put such a
+  package in the manifest.
+- **`examples/coding_agent.rs` is gone** (with its `--watch`): the same
+  agent is `examples/coding.toml`, which `scripts/try-coding-agent.sh`
+  now runs.
 
 - **`plugin = "./file"`**, a new kind of `[[plugin]]`: a yoagent plugin
   (the new `yoagent-plugins` crate) — one local program that runs as a
@@ -22,7 +44,7 @@ next release). The DSH base is unchanged.
   host functions it is granted by name (`workspace.cwd`, `session.wake`,
   `approval.ask`, `ask_owner.ask`, …). It gets the kept environment and
   the sandbox as every plugin does. `check` starts it alone and with
-  the agent. pi, DSH and rutis plugins run as before.
+  the agent.
 - **`check --json`'s report is version 7:** an entry's `ecosystem` may
   be `plugin`, or `ui` for `yobuild:todo-plan` and
   `yobuild:search-links`.
@@ -92,8 +114,7 @@ next release). The DSH base is unchanged.
   `plugin = …` of its own; a DSH row that stops during a session is "A
   DSH plugin stopped: the row … is no longer running"; plugin time and memory name the process
   `dsh`; one that ends is said as "the DSH plugins' process (plugins a,
-  b) stopped: …". A package the agent loads itself (`load_plugin`) runs
-  as before.
+  b) stopped: …".
 - **A lock's `pi` set records the pi builder** it was resolved with (its
   `base`, as the `dsh` set records the DSH base). A lock that records
   another builder is refused by `--locked` ("was built by another

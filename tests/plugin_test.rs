@@ -7,8 +7,6 @@
 
 use std::path::Path;
 
-use rutis::host::CtxHost;
-use rutis::Ctx;
 use yoagent::{AgentMessage, Content, Message};
 use yobuild::frontend::{NoticeLevel, RunOutcome};
 use yobuild::manifest::Manifest;
@@ -94,10 +92,7 @@ async fn try_once(dir: &Path) -> Result<Ended, String> {
     options.scripted = Some(dir.join("script.json"));
     options.task = Some("go".into());
     options.once = true;
-    let root = Ctx::root().unwrap();
-    let ended = run(&root, options).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), root.shutdown()).await;
-    ended.map_err(|e| e.to_string())
+    run(options).await.map_err(|e| e.to_string())
 }
 
 /// The text of each tool result, and whether it was an error.
@@ -470,6 +465,11 @@ async fn a_python_plugin_runs_with_the_sdk_on_its_path() {
         .output()
         .is_ok_and(|o| o.status.success());
     if !found {
+        // (Where the runtimes are required, a missing one fails, not skips.)
+        assert!(
+            std::env::var_os("YOAGENT_RUTIS_REQUIRE_RUNTIMES").is_none_or(|v| v.is_empty()),
+            "python3 is required here"
+        );
         eprintln!("skipped: no python3");
         return;
     }
@@ -579,7 +579,11 @@ async fn a_tool_two_plugins_offer_is_the_first_ones_and_a_name_not_a_plugins_is_
     let ended = try_once(dir.path()).await.unwrap();
     assert_eq!(results_of(&ended), [("HI".to_owned(), false)]);
     let report = check_dir(dir.path()).await;
-    assert!(report.text().contains("shout"), "{}", report.text());
+    assert!(
+        report.text().contains("yoagent keeps the first"),
+        "{}",
+        report.text()
+    );
     // One named like the agent's own: yoagent keeps its own, and `check` says so.
     let own = SHOUTER.replace("\"shout\"", "\"read_file\"");
     let dir = project(
@@ -589,7 +593,7 @@ async fn a_tool_two_plugins_offer_is_the_first_ones_and_a_name_not_a_plugins_is_
     );
     let report = check_dir(dir.path()).await;
     assert!(
-        report.text().contains("read_file") && report.text().contains("its own"),
+        report.text().contains("yoagent keeps its own"),
         "{}",
         report.text()
     );

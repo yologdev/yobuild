@@ -39,8 +39,8 @@ macro_rules! file {
 
 /// A gallery agent's files: its folder as it is.
 macro_rules! gallery {
-    // An agent with files of its own beyond these (a rutis plugin's
-    // package, `plugins/`), each named.
+    // An agent with files of its own beyond these (a plugin's own
+    // file under `plugins/`), each named.
     (unlocked $name:literal, [$($script:literal),*], [$($own:literal),*]) => {
         &[
             file!("agent.toml", concat!("gallery/", $name, "/agent.toml")),
@@ -134,11 +134,11 @@ pub const BUILTIN: &[Builtin] = &[
     Builtin {
         name: "release-notes",
         kind: "gallery",
-        summary: "drafts release notes from the commits since the last version tag, reading git through a small tool of its own (a rutis plugin)",
+        summary: "drafts release notes from the commits since the last version tag, reading git through a small tool of its own (a plugin)",
         files: gallery!(
             unlocked "release-notes",
             ["demo", "notag", "offhead", "refusals"],
-            [".gitignore", "plugins/package.json", "plugins/package-lock.json", "plugins/git-history.ts"]
+            ["plugins/git-history.ts"]
         ),
     },
     Builtin {
@@ -215,7 +215,7 @@ web = true                  # the web page, at 127.0.0.1:8787
 # phone    = true           # the page on every interface, for a phone on the same Wi-Fi
 # terminal = true           # the terminal UI instead of the page (then remove `web`)
 
-# A plugin: a pi extension, a DSH plugin or a rutis plugin, pinned.
+# A plugin: a pi extension or a DSH plugin, pinned.
 # [[plugin]]
 # pi    = "@juicesharp/rpiv-todo@2.12.0"
 # allow = ["todo"]          # its tools that run without asking

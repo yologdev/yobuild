@@ -31,9 +31,8 @@ allow = ["todo"]                      # its tools the gate lets run without aski
 dsh    = "dsh-free-search@0.8.1"
 config = { provider = "bing", disabledEngines = [], bingMarket = "en-US" }
 
-[[plugin]]                            # a local rutis plugin (TypeScript, in its own npm package)
-rutis   = "plugins/word_count.ts"
-runtime = "node"
+[[plugin]]                            # a plugin of your own: one file, a process of its own
+plugin  = "./plugins/word_count.mjs"
 name    = "words"                     # optional: else the file's stem
 grants  = { workspace = true }        # optional: what its host gives it
 
@@ -139,7 +138,7 @@ needs   = ["device.location"]         # capabilities only a local node has (dott
   and its folder.
 
 **`[limits]`**: each more than zero. `budget_usd` and
-`session_budget_usd` need a model id with a price in yoagent's table
+`session_budget_usd` need a model id with a price in yobuild's table
 (DeepSeek's, Anthropic's, OpenAI's … main models; a local one has none):
 the manifest is refused otherwise ("`budget_usd set, but … has no
 price`").
@@ -159,16 +158,13 @@ price`").
   carries) pins some DSH packages itself — `dsh-free-search` 0.8.1,
   `@deepseek-ai/dsh-tool-ask-user` and `dsh-user-questions` 0.2.0-rc.2:
   if you pin one of these, pin it at that version.
-- `rutis = "<path>"` with `runtime = "node"` (only Node runs, for now): a
-  local plugin, loaded in its own npm package — the nearest folder above
-  it with a `package.json`, which must be `"type": "module"` for a `.ts`
-  file and have `@arcships/rutis-runtime` installed at the version
-  yobuild's runtimes use (0.20.0; `check` names it when it is missing),
-  and `@arcships/rutis` (the SDK) at the same version (`parts.md`).
-  Or one of yobuild's own, `rutis = "yobuild:todo-plan"` or
-  `"yobuild:search-links"` (`parts.md`): modules the page loads, built
+- `rutis = "yobuild:todo-plan"` or `"yobuild:search-links"`: yobuild's
+  own page plugins (`parts.md`), named by this key (`runtime` is
+  optional with it, and only `"node"`): modules the page loads, built
   in — nothing is installed or started for them, and they take no
-  `allow`, `policy`, `grants` or `config`.
+  `allow`, `policy`, `grants` or `config`. A rutis plugin of your own
+  (`rutis = "./file"`) no longer loads: yobuild says to write it as a
+  `plugin = …` entry, below.
 - `plugin = "<path>"` (`./`, `../` or `/`): a yoagent plugin — a local
   program that runs as a process of its own and speaks the plugin
   protocol on its standard input and output (`parts.md`, "A plugin of
@@ -210,34 +206,31 @@ And optionally:
   without asking. Not `bash`, `write_file`, `write`, `edit_file`, `edit`
   (judged call by call), not `ask_owner`, not a name with `__`. Freed only
   when that plugin offers it (`check` says when another does).
-- `policy = true`: this pi or rutis plugin, or `plugin = …` process, is
+- `policy = true`: this pi plugin, or `plugin = …` process, is
   the approval policy: while no plugin judging calls is up, every call is
   denied (a process that died, or does not answer, denies). Usually with
   `gate = "off"`. Not on a DSH plugin.
 - `grants = { ... }`: what yobuild, as the plugin's host, gives it beyond
   what every plugin has — each off unless granted, and named by `check`.
-  On a rutis plugin: `workspace = true` (the
-  `host_workspace` service's `cwd()`: the agent's folder), `trust = true`
-  (`trusted()` says yes: the plugin may run the project's code —
+  On a `plugin = …` process, as host functions it calls with
+  `ctx.host.call(name, arguments)`, each answering `{ value }` (it is
+  told the names it was granted and can call no other): `workspace =
+  true` (`workspace.cwd`: the agent's folder), `trust = true`
+  (`workspace.trusted` says yes: the plugin may run the project's code —
   honour-system, nothing enforces it), `model = "info"`
-  (`host_session.model()`: provider, id, limits), `wake = true`
-  (`host_session.wake(text)`, one line, no control character: it reaches the agent as `[plugin
-  name] text` — steering a run going on, else a run of its own, never
-  before the owner's first run, at most 3 a session for all plugins; under
-  `--once`, only while the task's run goes on; one not delivered is a
-  Warning notice). Every plugin may use `host_session.info()` (the
-  session's id, its reset generation) and `host_approval.judge(argv,
-  cwd?)` (the agent's gate's verdict on one command's words, `{ free:
-  true, judged: false }` with `gate = "off"`); a rutis plugin also
-  `host_approval.ask(question, details?)` (Allow/Block put to the owner,
-  naming the plugin, answered `"allow"`, `"block"` or `"unanswered"`).
-  On a `plugin = …` process the same four grants, as host functions it
-  calls with `ctx.host.call(name, arguments)`, each answering `{ value }`
-  (it is told the names it was granted and can call no other):
+  (`session.model`: provider, id, limits), `wake = true` (`session.wake {
+  text }`, one line, no control character: it reaches the agent as
+  `[plugin name] text` — steering a run going on, else a run of its own,
+  never before the owner's first run, at most 3 a session for all
+  plugins; under `--once`, only while the task's run goes on; one not
+  delivered is a Warning notice). Its functions by grant:
   `workspace.cwd` (`workspace`), `session.model` (`model`),
   `session.wake { text }` (`wake`); and for every such plugin `config`,
   `workspace.trusted` (false without `trust`), `session.info`,
-  `approval.judge { argv, cwd? }`, `approval.ask { question, details? }`,
+  `approval.judge { argv, cwd? }` (the agent's gate's verdict on one
+  command's words, `{ free: true, judged: false }` with `gate = "off"`),
+  `approval.ask { question, details? }` (Allow/Block put to the owner,
+  naming the plugin, answered `"allow"`, `"block"` or `"unanswered"`),
   and with `[builtins] ask_owner`, `ask_owner.ask { question, why?,
   options? }` (answers the question's number).
   On a DSH plugin, `workspace`, `wake` and `env` only, `wake` with
@@ -267,8 +260,7 @@ And optionally:
   are left in its runtime's environment (below, **The environment**) —
   names, or a prefix (at least two characters — letters, digits or `_` —
   then `_*`), each once, and the same on every pi plugin or none, every
-  DSH plugin or none, every rutis plugin of one package or none (DSH
-  plugins, and one package's rutis plugins, share a runtime; pi plugins
+  DSH plugin or none (DSH plugins share one process; pi plugins
   each run as a process of their own, and take one rule for now). A
   credential yoagent reads (and the agent's `api_key_env`) and what loads
   code (`NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `DYLD_*`) pass only by
@@ -323,8 +315,8 @@ that), and a granted one that looks like a secret or loads code
 (`NODE_OPTIONS`); on the agent, a proxy setting that holds a password. A
 server or plugin that truly needs a variable is handed it on purpose: a
 stdio server through its `env` (`TAVILY_API_KEY = "${TAVILY_API_KEY}"`)
-or its `args`, an HTTP server through its `url` or `headers`, a DSH or
-rutis plugin through a `${NAME}` in its `config`, any plugin through
+or its `args`, an HTTP server through its `url` or `headers`, a DSH
+plugin or a `plugin = …` process through a `${NAME}` in its `config`, any plugin through
 `grants = { env = [...] }` (its whole runtime gets it). `check` notes
 each credential yoagent reads handed over ("it is given `X`, a
 credential yoagent reads: what it spends with it is not metered"). An
@@ -385,7 +377,7 @@ that would keep each one. `kinds` names what `find_plugin` searches for
 and `load_plugin` loads — `"mcp"`, `"pi"`, `"dsh"`, `"remote"`;
 `["mcp"]` when left out — and its `kind` argument defaults to the first
 listed. pi and DSH packages are searched on npm only, by their marks,
-and run loaded in a runtime of their own with their tools only: no
+and run loaded in a process of their own with their tools only: no
 hooks, grants, `config` or host services (parts.md). A remote MCP server
 (`"remote"`) is found in the MCP registry only and connected to over
 https: nothing installs or runs here, so `min_age_days` does not apply,

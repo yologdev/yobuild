@@ -86,12 +86,6 @@ pub(crate) const HINTS: &[Hint] = &[
         fix: "the agent loop failed: the log says why; restart",
     },
     Hint {
-        id: "host-down",
-        scope: Scope::Fail,
-        pattern: "input rejected: the plugin host is not running",
-        fix: "the plugin host shut down: restart",
-    },
-    Hint {
         id: "auth",
         scope: Scope::Fail,
         pattern: "Auth error: ",
@@ -104,36 +98,6 @@ pub(crate) const HINTS: &[Hint] = &[
         fix: "the model's provider is rate-limiting (or out of capacity): wait, then send again",
     },
     // A tool call refused (the run goes on).
-    Hint {
-        id: "no-policy",
-        scope: Scope::Call,
-        pattern: "no plugin policy is loaded to judge this call",
-        fix: "the policy plugin went away mid-session, so every call is denied: restart; the Error notice \"A plugin stopped: …\" and the log say why",
-    },
-    Hint {
-        id: "handler-gone",
-        scope: Scope::Call,
-        pattern: "its plugin unloaded",
-        fix: "a plugin's runtime died or it was unloaded: restart; the log says why",
-    },
-    Hint {
-        id: "policy-timeout",
-        scope: Scope::Call,
-        pattern: "did not answer `before_tool` within",
-        fix: "the policy plugin took longer than its wait (330 s): answer its question sooner; the plugin may hang",
-    },
-    Hint {
-        id: "handler-failed",
-        scope: Scope::Call,
-        pattern: "a required plugin handler failed this run",
-        fix: "a plugin's hook failed, so its calls are denied this run: the log says which; run yobuild check",
-    },
-    Hint {
-        id: "host-down-call",
-        scope: Scope::Call,
-        pattern: "the plugin host is not running",
-        fix: "the plugin host shut down: restart",
-    },
     // `load_plugin`'s refusals the owner can lift (run/load.rs).
     Hint {
         id: "load-too-new",
@@ -241,40 +205,10 @@ pub(crate) const HINTS: &[Hint] = &[
         fix: "the DSH host (loaded for DSH plugins' grants) waits for what it names, or provides no host (its log says why): reinstall the DSH runtime the error names: delete the folder holding its `.yobuild-installed` (the one named, or the one above it, for yobuild's own `adapters` runtime), and yobuild installs it again; else drop the DSH plugins' grants",
     },
     Hint {
-        id: "nothing-provides",
-        scope: Scope::Start,
-        pattern: "row provides it",
-        fix: "the plugin injects a service no plugin provides: add the plugin that provides it, or remove the inject",
-    },
-    Hint {
-        id: "no-judge",
-        scope: Scope::Start,
-        pattern: "from the policy plugin's row",
-        fix: "the policy plugin never registered a handler judging calls: it must inject `yoagent` and register one with `before_tool`; or take `policy = true` off",
-    },
-    Hint {
-        id: "not-together",
-        scope: Scope::Start,
-        pattern: "registered its handlers alone, but none with the other plugins",
-        fix: "it conflicts with another plugin: check them in pairs to find which",
-    },
-    Hint {
         id: "stops-at-first",
         scope: Scope::Start,
         pattern: "a run would stop at its first request",
         fix: "a plugin stops every run before the model is asked: its reason says why",
-    },
-    Hint {
-        id: "load-failed",
-        scope: Scope::Start,
-        pattern: "plugins failed to load",
-        fix: "the plugin threw while it loaded: its error says why",
-    },
-    Hint {
-        id: "row-failed",
-        scope: Scope::Start,
-        pattern: " (failed): plugin failed: ",
-        fix: "the plugin threw while it loaded: its error says why",
     },
     Hint {
         id: "terminal-ui",
@@ -283,24 +217,11 @@ pub(crate) const HINTS: &[Hint] = &[
         fix: "the terminal UI's process ended: what it printed as it ended is on the screen, above this line; start the agent again",
     },
     Hint {
-        id: "plugin-failed",
-        scope: Scope::Start,
-        pattern: "stopped: plugin `",
-        fix: "the plugin failed, stopped or could not load: its error says why; the log has more",
-    },
-    Hint {
-        id: "runtime-down",
-        scope: Scope::Start,
-        pattern: "runtime is not running (its plugins wait",
-        fix: "the plugin runtime died: the log says why; restart",
-    },
-    Hint {
         id: "cannot-start",
         scope: Scope::Start,
-        // `frontend::host::startable`'s words only, which name yobuild: rutis
-        // says its own spawn failures as "cannot start X: …", whose cause
-        // may be anything (the terminal not there), and a plugin's or
-        // server's own text may say a program "cannot be started".
+        // `frontend::host::startable`'s words only, which name yobuild: a
+        // plugin's or server's own text may say a program "cannot be
+        // started".
         pattern: "yobuild cannot start ",
         fix: "the program a stdio MCP server or a plugin runtime (Node) runs is missing, not executable for you, or behind a folder you cannot search: fix the server's path or the permissions, install its package again, or install Node",
     },
@@ -317,15 +238,6 @@ pub(crate) const HINTS: &[Hint] = &[
         // `runtime::installed`'s, for yobuild's own runtime files.
         pattern: "installing yobuild's runtime `",
         fix: "the folder it names (under YOBUILD_HOME, else ~/.yobuild) must be writable: check its permissions or free space, delete it, and run again; npm's own message says the rest",
-    },
-    Hint {
-        id: "no-node",
-        scope: Scope::Start,
-        // rutis's spawn failure for the one cause it can name: no `node`
-        // (off unix, where nothing starts through `env`, so `startable`
-        // did not look first).
-        pattern: "cannot start node: No such file or directory",
-        fix: "the plugin runtimes run on Node, which is not on PATH: install Node 22.19 or later",
     },
     Hint {
         id: "no-env",
@@ -430,13 +342,6 @@ mod tests {
                 "report",
             ),
             (Scope::Fail, crate::frontend::session::TASK_FAILED.to_owned(), "task-failed"),
-            // yoagent-rutis host.rs `NOT_RUNNING` (0.7.0 on), extension.rs
-            // `input rejected: {NOT_RUNNING}`.
-            (
-                Scope::Fail,
-                "input rejected: the plugin host is not running (shut down, disposed or restarted since the bridge was installed)".into(),
-                "host-down",
-            ),
             (
                 Scope::Fail,
                 ProviderError::Auth("HTTP 401 Unauthorized: invalid api key".into()).to_string(),
@@ -446,29 +351,6 @@ mod tests {
                 Scope::Fail,
                 ProviderError::RateLimited { retry_after_ms: Some(1500) }.to_string(),
                 "rate-limited",
-            ),
-            // yoagent-rutis extension.rs (0.7.0 on): `UNJUDGED`, the handler
-            // gone (348), the wait (376), a failed handler (632).
-            (Scope::Call, "no plugin policy is loaded to judge this call".into(), "no-policy"),
-            (
-                Scope::Call,
-                "plugin handler `guard` is no longer available: its plugin unloaded".into(),
-                "handler-gone",
-            ),
-            (
-                Scope::Call,
-                "plugin handler `p` did not answer `before_tool` within 330s".into(),
-                "policy-timeout",
-            ),
-            (
-                Scope::Call,
-                "a required plugin handler failed this run: plugin handler `p` failed in `before_model`: boom".into(),
-                "handler-failed",
-            ),
-            (
-                Scope::Call,
-                "the plugin host is not running (shut down, disposed or restarted since the bridge was installed)".into(),
-                "host-down-call",
             ),
             // run/load.rs: `limits` and `name`, as `execute` returns them.
             (
@@ -568,56 +450,7 @@ mod tests {
                 ),
                 "dsh-host",
             ),
-            (
-                Scope::Start,
-                "`run` would refuse it at start: plugin rows not running: plugin:needy (waiting): waiting for nosuchService (no row provides it)".into(),
-                "nothing-provides",
-            ),
-            // rutis's other words for it: a name close to one provided (a
-            // misspelt inject), and one only a disabled row may provide.
-            (
-                Scope::Start,
-                "plugin rows not running: plugin:needy (waiting): waiting for yoagnt (no row provides it; did you mean yoagent?)".into(),
-                "nothing-provides",
-            ),
-            (
-                Scope::Start,
-                "plugin rows not running: plugin:needy (waiting): waiting for x (no enabled row provides it; rutis-host check says whether a disabled row does)".into(),
-                "nothing-provides",
-            ),
-            (
-                Scope::Start,
-                "a call judge (before_tool) from the policy plugin's row plugin:lib (does it inject `yoagent`?)".into(),
-                "no-judge",
-            ),
-            (
-                Scope::Start,
-                "plugin:lib registered its handlers alone, but none with the other plugins".into(),
-                "not-together",
-            ),
             (Scope::Start, "a run would stop at its first request: no".into(), "stops-at-first"),
-            (
-                Scope::Start,
-                "plugins failed to load: [Failure { id: \"plugin:late\", error: \"plugin failed: Error: boom\" }]".into(),
-                "load-failed",
-            ),
-            // yoagent-rutis rows.rs `RowsNotRunning` (0.7.0 on): a row that
-            // failed while `load` waited (`{id} ({state}): {error}`).
-            (
-                Scope::Start,
-                "plugin rows not running: plugin:late (failed): plugin failed: Error: boom".into(),
-                "row-failed",
-            ),
-            (
-                Scope::Start,
-                "it stopped: plugin `plugin:late` failed: Some(\"boom\")".into(),
-                "plugin-failed",
-            ),
-            (
-                Scope::Start,
-                "the `dsh` runtime is not running (its plugins wait: plugin:x)".into(),
-                "runtime-down",
-            ),
             // `frontend::host::startable`'s words, through `run::mcp`.
             (
                 Scope::Start,
@@ -644,14 +477,6 @@ mod tests {
                     crate::runtime::INSTALLING
                 ),
                 "runtime-install",
-            ),
-            // rutis's own spawn failure for a missing `node`
-            // (rutis-bridge's `runtime/spawn.rs`: "cannot start {program}:
-            // {error}").
-            (
-                Scope::Start,
-                "cannot start node: No such file or directory (os error 2)".into(),
-                "no-node",
             ),
             // `frontend::host::env_without`'s.
             (
@@ -721,7 +546,7 @@ mod tests {
         // Numbers that hold 401, a port, a stack position: no auth hint.
         for text in [
             "API error: HTTP 400: you requested 140100 tokens",
-            "a plugin stopped: plugin `plugin:x` failed: at p.ts:401:3",
+            "A plugin stopped: plugin x stopped: at p.ts:401:3",
             "Network error: 127.0.0.1:40123 connection reset",
             "",
         ] {
@@ -733,24 +558,15 @@ mod tests {
         }
         // A provider's error text inside a check problem: not the model's key.
         assert!(hint(Scope::Start, "mcp api: Auth error: HTTP 401").is_none());
-        // rutis's own spawn failure (here the terminal not there), and a
-        // server's own words: not a program yobuild looked for.
+        // A server's own words, and a plugin's in a "plugin stopped"
+        // Notice (which has its own fix, `run::PROCESS_STOPPED`): not a
+        // program yobuild looked for.
+        assert!(hint(Scope::Start, "mcp db: cannot start database: locked").is_none());
         assert!(hint(
             Scope::Start,
-            "cannot start node: Device not configured (os error 6)"
+            "A plugin stopped: plugin x stopped: headless browser cannot be started: no display"
         )
         .is_none());
-        assert!(hint(Scope::Start, "mcp db: cannot start database: locked").is_none());
-        // A plugin's own words in a "plugin stopped" Notice: that Notice's
-        // hint, not a program yobuild looked for.
-        assert_eq!(
-            hint(
-                Scope::Start,
-                "a plugin stopped: plugin `plugin:x` failed: headless browser cannot be started: no display"
-            )
-            .map(|h| h.id),
-            Some("plugin-failed")
-        );
         // The session budget before the run's.
         assert_eq!(
             hint(
@@ -766,20 +582,6 @@ mod tests {
             "[Agent stopped: the budget of this plugin is low]"
         )
         .is_none());
-        // The wrapped timeout: the timeout's fix, not the generic failure.
-        assert_eq!(
-            hint(Scope::Call, "a required plugin handler failed this run: plugin handler `p` did not answer `before_tool` within 330s").map(|h| h.id),
-            Some("policy-timeout")
-        );
-        // A plugin failing while waiting for a service: the service's fix.
-        assert_eq!(
-            hint(
-                Scope::Start,
-                "a plugin stopped: plugin `plugin:x` failed: waiting for y (no row provides it)"
-            )
-            .map(|h| h.id),
-            Some("nothing-provides")
-        );
         assert!(hint(Scope::Fail, "Network error: connection reset").is_none());
     }
 

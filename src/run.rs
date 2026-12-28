@@ -35,7 +35,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rutis::Ctx;
 use yoagent::context::ExecutionLimits;
 use yoagent::extension::Budget;
 use yoagent::mcp::{HttpTransport, McpClient, McpToolAdapter};
@@ -44,14 +43,10 @@ use yoagent::tools::{
     BashTool, EditFileTool, ListFilesTool, ReadFileTool, SearchTool, WriteFileTool,
 };
 use yoagent::{Agent, AgentEvent, AgentTool, Content};
-use yoagent_rutis::RutisBridge;
 
 use crate::builtins::{AskOwner, Facts, FindPlugin, Gate, OfferedCheck, Scratch, Sources};
-use crate::frontend::host::{DshHome, PluginHost, PluginHostBuilder, Row};
-use crate::frontend::session::UI_TIMEOUT;
-use crate::frontend::{
-    services, web, ClientMessage, NoticeLevel, RunOutcome, ServerMessage, Session,
-};
+use crate::frontend::host::{DshHome, Row};
+use crate::frontend::{web, ClientMessage, NoticeLevel, RunOutcome, ServerMessage, Session};
 use crate::install;
 use crate::manifest::{
     ExtendKind, Gate as GateMode, Manifest, Mcp, PluginKind, Source, Tools as ToolSet, Transport,
@@ -62,7 +57,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Where yobuild's own runtime files are: `frontend` holds `plugins/` (the
 /// terminal UI and yobuild's own plugins) beside `web/lib.js`; `adapters`
-/// holds yoagent-rutis's `pi/` and `dsh/`.
+/// holds the pi and DSH adapters, `pi/` and `dsh/`.
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub frontend: PathBuf,
@@ -72,7 +67,7 @@ pub struct Layout {
 impl Layout {
     /// The checkout this crate was built from (`frontend/`, and `adapters/`
     /// set up by `scripts/try-coding-agent.sh --setup-only`): for the
-    /// tests and `examples/coding_agent.rs`.
+    /// tests.
     pub fn checkout() -> Self {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
         Self {
@@ -273,7 +268,7 @@ pub struct Ended {
 /// Runs the agent: until the frontend ends the session (terminal; an error
 /// when the terminal UI stops on its own), Ctrl+C (web), or the task's run
 /// ends (`once`).
-pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
+pub async fn run(options: Options) -> Result<Ended, BoxError> {
     let started = Instant::now();
     // Ctrl+C, SIGHUP, SIGTERM from here on: each step that waits while the
     // session starts is raced against them (`Stops::until`, dropping what
@@ -371,25 +366,11 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     // What the pi adapter only logs and a grant would change: said, once
     // (seen through `plugin_log::layer`, which the binary installs).
     let said = plugin_log::Said::new(&checked.plan.pi_names(), manifest.pi_model());
-    // A plugin's event listener or filter that throws: rutis reports it and
-    // goes on; said once a session per text (one may throw on every event).
-    let thrown = std::sync::Mutex::new(std::collections::HashSet::new());
     let _watching = plugin_log::watch({
         let session = session.clone();
         move |line: &plugin_log::Line| {
             if let Some((_, note)) = said.note(line) {
                 session.notice(NoticeLevel::Warning, note);
-            } else if let Some(text) = plugin_log::plugin_error(line) {
-                let new = thrown
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(text.to_owned());
-                if new {
-                    session.notice(
-                        NoticeLevel::Warning,
-                        format!("A plugin's event handler failed: {text}"),
-                    );
-                }
             }
         }
     });
@@ -410,19 +391,14 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     };
     // `_dsh_home`: kept until the session ends.
     let Started {
-        bridge,
-        host,
         ask_owner,
-        runtimes,
         gate: judge,
         dsh_home: _dsh_home,
         mut processes,
     } = stops
         .until(start(
-            root,
             &manifest,
             &checked.plan,
-            &layout,
             &session,
             &cwd,
             scratch.as_ref(),
@@ -431,9 +407,6 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         ))
         .await?;
     let plan = &checked.plan;
-    // Shared with `load_plugin`, which adds a runtime for each package it
-    // loads; the tick looks only when no load holds it.
-    let host = Arc::new(tokio::sync::Mutex::new(host));
 
     // The tools: yoagent's (in `cwd`), `ask_owner`, each MCP server's; no
     // two of one name. (A plugin's tools come with each run; yoagent keeps
@@ -477,9 +450,8 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
             home.clone(),
             &cwd,
             Some(load::Plugins {
-                host: host.clone(),
-                bridge: bridge.clone(),
                 adapters: layout.adapters.clone(),
+                home: home.clone(),
             }),
         )
         .with_sandbox(plan.sandbox.clone())
@@ -541,55 +513,14 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     .with_run_label(session.id())
     .with_tools(tools.list)
     .with_tool_source(loaded.clone())
-    .with_execution_limits(limits(&manifest))
-    .with_extension({
-        // A loaded package's runtime is restricted: its tools are named, and
-        // offered, as `Loaded` says (only a kept package's, frozen at the
-        // second question); one loaded mid-run comes through the late source,
-        // which `Loaded` offers after the servers' tools.
-        let extension = bridge.extension().with_restricted_tools(loaded.naming());
-        loaded.set_late(extension.late_tools());
-        // A plugin that is the approval policy: no run goes on unguarded —
-        // without a policy plugin up, every call is denied.
-        // (A `plugin = …` process that is the policy is an extension of
-        // its own, whose checks refuse when it cannot answer.)
-        let bridged = |p: &crate::manifest::Plugin| {
-            p.policy
-                && !matches!(
-                    p.kind,
-                    PluginKind::Process { .. } | PluginKind::Hooks { .. } | PluginKind::Pi(_)
-                )
-        };
-        match manifest.plugins.iter().any(bridged) {
-            true => extension
-                .require_policy()
-                .with_policy_timeout(Some(UI_TIMEOUT + Duration::from_secs(30))),
-            false => extension,
-        }
-    });
+    .with_execution_limits(limits(&manifest));
     // Each `plugin = …` process, an extension of its own, in the
-    // manifest's order: after the rutis bridge, before the gate.
+    // manifest's order, before the gate.
     for extension in processes.extensions() {
         agent = agent.with_extension(extension);
     }
-    let adapters = Adapters {
-        pi: plan.pi_handler.clone(),
-        dsh: plan.dsh_handler.clone(),
-    };
-    let other_owner = other_owner(
-        &manifest,
-        plan,
-        bridge.registry().clone(),
-        adapters.clone(),
-        processes.offered(),
-    );
-    let offered = offered_check(
-        bridge.registry().clone(),
-        offerers(&manifest, plan),
-        adapters,
-        own,
-        processes.offered(),
-    );
+    let other_owner = other_owner(&manifest, plan, processes.offered());
+    let offered = offered_check(offerers(&manifest, plan), own, processes.offered());
     let asked = {
         let loaded = loaded.clone();
         Arc::new(move |tool: &str| loaded.asks(tool)) as crate::builtins::AskedCheck
@@ -637,18 +568,13 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
         agent = agent.with_extension(budget);
     }
     // Last: each run's plugin time and the runtimes' memory (design §9).
-    let mut runtimes = runtimes;
-    runtimes.extend(processes.folders());
-    if !runtimes.is_empty() || !processes.is_empty() {
-        let registry = bridge.registry().clone();
+    if !processes.is_empty() {
         let say = (options_measure || once).then(|| session.clone());
-        let names = vec![
-            (plan.pi_handler.clone(), "pi-extensions".to_owned()),
-            (plan.dsh_handler.clone(), "dsh-tools".to_owned()),
-        ];
-        agent = agent.with_extension(
-            measure::Measure::new(say, registry, runtimes, names).with_plugins(processes.plugins()),
-        );
+        agent = agent.with_extension(measure::Measure::new(
+            say,
+            processes.folders(),
+            processes.plugins(),
+        ));
     }
     // Last of all, in a scripted run: each call's `expect`, checked against
     // the result the model sees.
@@ -855,7 +781,6 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     let mut signs_in = Some(signs_in).filter(|s| !s.is_empty());
     let mut signing = None;
     let mut tick = tokio::time::interval(Duration::from_millis(250));
-    let mut reported = std::collections::HashSet::new();
     let mut quitting = false;
     // Until the session ends: the frontend quits (terminal), its run ends
     // (`once`), or Ctrl+C (or SIGHUP, SIGTERM). Meanwhile a plugin that
@@ -942,45 +867,22 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
                     session.notice(NoticeLevel::Info, format!("What to do: {PROCESS_STOPPED}."));
                 }
                 // The terminal UI gone: nobody is there any more.
+                // (Not once the session closed: the UI leaves then, and
+                // the driver's return, ready beside this tick, ends it.)
                 if let Some(why) = terminal_ui.as_mut().and_then(|ui| ui.ended()) {
-                    break End::UiGone(why);
-                }
-                // The host is `load_plugin`'s while it starts a package (up
-                // to a minute or so): what needs it is looked at a later
-                // tick — the terminal UI's end among it.
-                let Ok(host_now) = host.try_lock() else { continue };
-                // A row that fails, stops, or loses its runtime: said once.
-                // (The terminal UI's own row is watched below; a loaded
-                // package's are `Loaded`'s.)
-                for stopped in host_now.stopped(&[]) {
-                    if reported.insert(stopped.clone()) {
-                        tracing::error!("{stopped}");
-                        session.notice(NoticeLevel::Error, format!("A plugin stopped: {stopped}"));
-                        if let Some(fix) = what_to_do_at_start(&format!("a plugin stopped: {stopped}")) {
-                            session.notice(NoticeLevel::Info, format!("What to do: {fix}."));
-                        }
+                    if !session.is_closed() {
+                        break End::UiGone(why);
                     }
                 }
-                // A loaded package's runtime or row stopped: said, its tools
-                // gone (`Loaded::packages_stopped`), and its runtime removed
-                // — a process may be left of it — in a task of its own.
-                for stopped in loaded.packages_stopped(&host_now) {
+                // A loaded package's process ended: said, its tools gone
+                // (`Loaded::packages_stopped`).
+                for stopped in loaded.packages_stopped() {
                     let label = stopped.kind.label();
                     tracing::error!("the loaded {label} {} stopped: {}", stopped.name, stopped.why);
                     session.notice(
                         NoticeLevel::Error,
                         format!("The loaded {label} `{}` stopped: {}", stopped.name, stopped.why),
                     );
-                    let (host, session) = (host.clone(), session.clone());
-                    tokio::spawn(async move {
-                        if let Err(e) = host.lock().await.remove_runtime(&stopped.runtime).await {
-                            tracing::warn!("removing a stopped package's runtime: {e}");
-                            session.notice(
-                                NoticeLevel::Warning,
-                                format!("The loaded {label} `{}`'s runtime could not be stopped whole: {e}", stopped.name),
-                            );
-                        }
-                    });
                 }
             }
         }
@@ -1062,7 +964,7 @@ pub async fn run(root: &Ctx, options: Options) -> Result<Ended, BoxError> {
     for (server, why) in loaded.stopped_at_end().await {
         tracing::error!("{} stopped: {why}", loaded.who(&server));
     }
-    for stopped in loaded.packages_stopped(&*host.lock().await) {
+    for stopped in loaded.packages_stopped() {
         let label = stopped.kind.label();
         tracing::error!(
             "the loaded {label} {} stopped: {}",
@@ -1163,59 +1065,13 @@ fn allowed(manifest: &Manifest) -> (Vec<String>, Vec<String>) {
     (servers, plugins)
 }
 
-/// Who may offer a plugin's allowed tool, by the row that registered its
-/// handler (the owner the host sees, rutis's `caller_row`; design §4
-/// "Who a plugin is"): a pi plugin, the `pi` row's adapter handler and one
-/// of the plugin's own extension files (`source`, said by the adapter); a
-/// DSH plugin, the `dsh` row's adapter handler (all DSH plugins share it)
-/// or one of the plugin's own rows; a rutis plugin, its row
-/// `plugin:<name>`. Owners are compared whole: a handler registered from
-/// no row ("language plugin (session …)") is nobody's.
+/// Who may offer a plugin's allowed tool: the plugin process that offers
+/// it in the run (`process::Offered`; design §4 "Who a plugin is") — a pi,
+/// `plugin = …` or hooks entry its own process, by its manifest name; a
+/// DSH plugin the DSH plugins' one process.
 #[derive(Debug, Clone, PartialEq)]
 enum Offerer {
-    // (No longer made: a pi plugin is a process. Removed with the bridge.)
-    #[allow(dead_code)]
-    Pi(Vec<PathBuf>),
-    // (No longer made: the DSH plugins are a process. Removed with the bridge.)
-    #[allow(dead_code)]
-    Dsh(Vec<String>),
-    Rutis(String),
-    /// A `plugin = …` process, by its manifest name: its tools are not the
-    /// bridge's (`process::Offered` knows who offered them).
     Process(String),
-}
-
-/// The adapters' rows (`run/plugins.rs`).
-const PI_ROW: &str = "pi";
-const DSH_ROW: &str = "dsh";
-
-/// The adapters' handler names this process gave them (`Plan`).
-#[derive(Clone)]
-struct Adapters {
-    pi: String,
-    dsh: String,
-}
-
-impl Offerer {
-    fn offers(&self, owner: &yoagent_rutis::ToolOwner, adapters: &Adapters) -> bool {
-        match self {
-            Offerer::Pi(files) => {
-                owner.owner() == PI_ROW
-                    && owner.handler() == adapters.pi
-                    && owner.source().is_some_and(|source| {
-                        let source =
-                            std::fs::canonicalize(source).unwrap_or_else(|_| PathBuf::from(source));
-                        files.contains(&source)
-                    })
-            }
-            Offerer::Dsh(rows) => {
-                (owner.owner() == DSH_ROW && owner.handler() == adapters.dsh)
-                    || rows.iter().any(|row| row == owner.owner())
-            }
-            Offerer::Rutis(row) => owner.owner() == row,
-            Offerer::Process(_) => false,
-        }
-    }
 }
 
 /// The pi builder's own files, by name (`builder/pi/`): part of what a
@@ -1235,7 +1091,6 @@ fn offerer(plugin: &crate::manifest::Plugin, _plan: &plugins::Plan) -> Offerer {
         PluginKind::Pi(_) => Offerer::Process(plugin.name.clone()),
         // Every DSH plugin runs in one process: their tools are one owner's.
         PluginKind::Dsh(_) => Offerer::Process(process::DSH.to_owned()),
-        PluginKind::Rutis { .. } => Offerer::Rutis(plugins::row_id(&plugin.name)),
         // A UI plugin offers no tools (and allows none).
         PluginKind::Process { .. } | PluginKind::Hooks { .. } | PluginKind::Ui(_) => {
             Offerer::Process(plugin.name.clone())
@@ -1260,9 +1115,7 @@ fn offerers(manifest: &Manifest, plan: &plugins::Plan) -> HashMap<String, Vec<Of
 /// name must not be one of the agent's own tools (yoagent runs its own on a
 /// clash while `offered_by` still names the plugin).
 fn offered_check(
-    registry: Arc<yoagent_rutis::registry::Registry>,
     offerers: HashMap<String, Vec<Offerer>>,
-    adapters: Adapters,
     own: HashSet<String>,
     processes: Arc<process::Offered>,
 ) -> OfferedCheck {
@@ -1273,42 +1126,27 @@ fn offered_check(
         let Some(allowed) = offerers.get(tool) else {
             return false;
         };
-        // The bridge's extension comes first: on a clash yoagent keeps its
-        // tool, not a plugin process's.
-        match (registry.offered_by(run, tool), processes.by(run, tool)) {
-            (Some(owner), _) => allowed.iter().any(|o| o.offers(&owner, &adapters)),
-            (None, Some(plugin)) => allowed.contains(&Offerer::Process(plugin)),
-            (None, None) => false,
-        }
+        processes
+            .by(run, tool)
+            .is_some_and(|plugin| allowed.contains(&Offerer::Process(plugin)))
     })
 }
 
-/// For `AllowedCheck`: the owner that offered an allowed tool in a run,
+/// For `AllowedCheck`: the plugin that offered an allowed tool in a run,
 /// when no entry that allows the name accepts it (the gate's rule: then it
-/// asks) — with its `source` for pi, whose extensions share one row.
+/// asks).
 fn other_owner(
     manifest: &Manifest,
     plan: &plugins::Plan,
-    registry: Arc<yoagent_rutis::registry::Registry>,
-    adapters: Adapters,
     processes: Arc<process::Offered>,
 ) -> allowed::OtherOwner {
     let offerers = offerers(manifest, plan);
     Arc::new(move |run: &str, _plugin: &str, tool: &str| {
-        let Some(owner) = registry.offered_by(run, tool) else {
-            let plugin = processes.by(run, tool)?;
-            let accepted = offerers
-                .get(tool)
-                .is_some_and(|all| all.contains(&Offerer::Process(plugin.clone())));
-            return (!accepted).then(|| process::label(&plugin));
-        };
+        let plugin = processes.by(run, tool)?;
         let accepted = offerers
             .get(tool)
-            .is_some_and(|all| all.iter().any(|o| o.offers(&owner, &adapters)));
-        (!accepted).then(|| match owner.source() {
-            Some(source) if owner.owner() == PI_ROW => format!("{} ({source})", owner.owner()),
-            _ => owner.owner().to_owned(),
-        })
+            .is_some_and(|all| all.contains(&Offerer::Process(plugin.clone())));
+        (!accepted).then(|| process::label(&plugin))
     })
 }
 
@@ -1497,29 +1335,6 @@ async fn check(
     })
 }
 
-/// The services every plugin runtime is given (the loader's catalog).
-const SHARED: [&str; 7] = [
-    "yoagent",
-    services::FRONTEND,
-    services::UI,
-    services::ASK_OWNER,
-    host::WORKSPACE,
-    host::SESSION,
-    host::APPROVAL,
-];
-
-/// The services the adapters' own rows provide for their runtime only:
-/// the DSH host (`yoagent-dsh-host`), and the pi adapter's host services
-/// (`pi-host-session`, `pi-host-approval`: a call through them names its
-/// pi extension, so a plugin of another runtime could otherwise call as
-/// one) and its `ui` (`pi-host-ui`).
-const LOCAL: [&str; 4] = [
-    DSH_HOST_SERVICE,
-    plugins::PI_HOST_SESSION,
-    plugins::PI_HOST_APPROVAL,
-    "pi-host-ui",
-];
-
 /// How every stdio MCP server starts, a manifest's and a loaded one: in a
 /// process group of its own (yoagent 0.25.16) — a terminal's Ctrl+C or
 /// hangup reaches only yobuild, which stops it (`crate::stops`), and its
@@ -1532,39 +1347,29 @@ pub(crate) fn stdio_options() -> yoagent::mcp::StdioOptions {
 
 /// The plugins as [`start`] started them.
 struct Started {
-    bridge: RutisBridge,
-    host: PluginHost,
     ask_owner: Option<AskOwner>,
-    /// Each runtime and its folder (`--measure`).
-    runtimes: Vec<(String, PathBuf)>,
-    /// The gate `host_approval` judges with (`None` with `gate = "off"`): the
-    /// agent's is a clone, sharing the files the agent made.
+    /// The gate `approval.judge` judges with (`None` with `gate = "off"`):
+    /// the agent's is a clone, sharing the files the agent made.
     gate: Option<Gate>,
-    /// DSH's home with its host services, while the `dsh` runtime uses it
-    /// (a private one is removed when dropped).
+    /// DSH's home with its host services, while the DSH plugins' process
+    /// uses it (a private one is removed when dropped).
     dsh_home: Option<DshHome>,
-    /// The manifest's `plugin = …` entries, each a process.
+    /// The manifest's plugins, each a process (the DSH plugins one).
     processes: process::Processes,
 }
 
-/// The plugins started as `run` starts them: the bridge, the frontend's
-/// services and `ask_owner`'s on `root`, then the runtimes and rows of
-/// `plan`, waited for (the adapters' handlers, each policy plugin's judge,
-/// the services DSH plugins inject).
-#[allow(clippy::too_many_arguments)]
+/// The plugins started as `run` starts them: the host services' state and
+/// `ask_owner`, yobuild's own UI plugins offered to the page, then each
+/// plugin's process, waited for.
 async fn start(
-    root: &Ctx,
     manifest: &Manifest,
     plan: &plugins::Plan,
-    _layout: &Layout,
     session: &Session,
     cwd: &Path,
     scratch: Option<&Scratch>,
     once: bool,
     home: Option<&Path>,
 ) -> Result<Started, BoxError> {
-    let bridge = RutisBridge::install(root)?;
-    services::provide(root, session)?;
     // The host services (design §12): granted per plugin, refusing the rest.
     let judge = gate(manifest, session, cwd, scratch);
     let services = Arc::new(host::Host::new(
@@ -1575,21 +1380,12 @@ async fn start(
         once,
         &plan.pi_names(),
     ));
-    host::provide(root, services.clone())?;
-    // `ask_owner`, the tool and (for plugins) the host service: one
-    // numbering. Before the plugins start: one may use it as it loads. The
-    // service is there either way, refusing without the built-in, so a
-    // plugin may `inject` it (or declare it `optional`, rutis 0.20: a host
-    // service is leased only if there when the plugin starts).
+    // `ask_owner`, the tool and (for plugins) the host function: one
+    // numbering. Before the plugins start: one may use it as it loads.
     let ask_owner = manifest
         .builtins
         .ask_owner
         .then(|| AskOwner::new(session.clone()));
-    services::provide_ask_owner(root, ask_owner.clone())?;
-    // The runtimes and their plugins.
-    let mut builder = PluginHost::builder();
-    // Each runtime and its folder: whose memory is said after each run.
-    let mut runtimes: Vec<(String, PathBuf)> = Vec::new();
     // yobuild's own UI plugins: modules the page loads, nothing started.
     for plugin in &manifest.plugins {
         if let PluginKind::Ui(name) = &plugin.kind {
@@ -1601,62 +1397,11 @@ async fn start(
     // DSH's own host services, on request, and the DSH host's session log:
     // in a home of their own.
     let dsh_home = dsh_home(plan)?;
-    // Each rutis plugin's package, a runtime of its own.
-    for (at, dir) in plan.rutis.iter().enumerate() {
-        let name = plugins::rutis_runtime_name(at);
-        builder = builder.node(&name, dir);
-        runtimes.push((name, dir.clone()));
-    }
-    for service in SHARED {
-        builder = builder.share(service);
-    }
-    // What the adapters' rows provide for their own runtime: the DSH host
-    // and the pi adapter's host services (a plugin of another runtime could
-    // otherwise get the stand-in, or call as a pi extension; design §12).
-    for service in LOCAL {
-        builder = builder.local(service);
-    }
-    builder = kept_environment(builder, manifest, plan, &runtimes);
-    let mut host = builder.start(root).await?;
-    // The DSH plugins' rows are their own process's (design §19, step F):
-    // told to it below. The bridge loads the rest (rutis plugins).
-    let rows: Vec<Row> = plan
-        .rows
-        .iter()
-        .filter(|row| !row.runtime_is("dsh"))
-        .cloned()
-        .collect();
-    if !rows.is_empty() {
-        host.load(rows).await?;
-        // The adapters' handlers, each from its own row; and a rutis plugin
-        // marked `policy` registers its judge in its own time (a row may be
-        // Active before its `apply` ends): a run started before would find
-        // no policy, or only another plugin's — so wait for one from its
-        // own row (a pi policy is the pi row's handler).
-        let rows = |handler: &String| match *handler == plan.pi_handler {
-            true => PI_ROW,
-            false => DSH_ROW,
-        };
-        let handlers: Vec<(&str, &str)> = plan
-            .handlers
-            .iter()
-            .filter(|h| **h != plan.dsh_handler)
-            .map(|h| (h.as_str(), rows(h)))
-            .collect();
-        let judges: Vec<String> = manifest
-            .plugins
-            .iter()
-            .filter(|p| p.policy && matches!(p.kind, PluginKind::Rutis { .. }))
-            .map(|p| plugins::row_id(&p.name))
-            .collect();
-        wait_for(&bridge, &handlers, &judges, &host).await?;
-    }
     let dsh = dsh_start(plan, dsh_home.as_ref(), None)?;
     // Rows that wait for services nobody provides, in the words the plan
     // has the hints for.
     let dsh_refused = |waiting: &[(String, Vec<String>)]| dsh_refusal(waiting, plan, manifest);
-    // The `plugin = …` processes, last: each is taken into use as it
-    // starts, so nothing else waits on them.
+    // Each is taken into use as it starts, in the manifest's order.
     let processes = process::Processes::start(process::Starting {
         manifest,
         sandbox: plan.sandbox.as_deref(),
@@ -1671,10 +1416,7 @@ async fn start(
     })
     .await?;
     Ok(Started {
-        bridge,
-        host,
         ask_owner,
-        runtimes,
         gate: judge,
         dsh_home,
         processes,
@@ -1865,52 +1607,6 @@ impl Tools {
         }
         Ok(())
     }
-}
-
-/// `builder` with the kept environment (design §12 "Step 5"): every
-/// runtime inherits the kept set (`environment::KEPT`, `KEPT_PREFIXES`)
-/// and what [`kept_for`] says for it; the credentials yoagent reads set
-/// here are withheld besides (off unix, where nothing else is taken out,
-/// they are set empty). `runtimes` are the runtimes `builder` starts.
-pub(crate) fn kept_environment(
-    mut builder: PluginHostBuilder,
-    manifest: &Manifest,
-    plan: &plugins::Plan,
-    runtimes: &[(String, PathBuf)],
-) -> PluginHostBuilder {
-    builder = builder.inherit(crate::environment::inherit());
-    if let Some(sandbox) = &plan.sandbox {
-        builder = builder.sandbox(sandbox.clone());
-    }
-    let withheld = withheld(manifest);
-    tracing::debug!(
-        "withheld from plugin runtimes: {withheld:?}; granted: {:?}",
-        plan.env
-    );
-    for name in withheld {
-        builder = builder.withhold(name);
-    }
-    for (runtime, _) in runtimes {
-        for entry in kept_for(runtime, plan) {
-            builder = builder.keep(runtime, entry);
-        }
-    }
-    builder
-}
-
-/// What the runtime `runtime` keeps beyond the kept set: its plugins'
-/// `env` grant (`Plan::kept`), and for the terminal UI's runtime (`ui`,
-/// yobuild's own code) pi-tui's settings (`environment::UI_KEPT`).
-pub(crate) fn kept_for(runtime: &str, plan: &plugins::Plan) -> Vec<String> {
-    let ui = match runtime {
-        "ui" => crate::environment::UI_KEPT,
-        _ => &[],
-    };
-    plan.kept(runtime)
-        .iter()
-        .cloned()
-        .chain(ui.iter().map(|e| (*e).to_owned()))
-        .collect()
 }
 
 /// yoagent's tools the manifest asks for (`[builtins] tools`): all six —
@@ -2844,55 +2540,6 @@ pub(crate) fn dsh_host_refusal(missing: &[String], dir: &Path) -> Option<String>
     ))
 }
 
-/// A row that does not run, as [`unprovided_of`] reads it: its state, the
-/// services it waits for that nobody provides, and why it waits for each.
-pub(crate) struct Waiting<'a> {
-    pub(crate) state: &'a yoagent_rutis::rows::RowState,
-    pub(crate) missing: Option<&'a [String]>,
-    pub(crate) reasons: Vec<&'a rutis_loader::report::WaitReason>,
-}
-
-/// The services `error`'s rows wait for that nobody provides, sorted and
-/// each once — when every row waits, and only for such services (no row
-/// provides it, or no enabled row): `None` when a row failed, loads, or
-/// waits for anything else too (a provider that failed or waits itself, a
-/// cycle), which rutis's own words say.
-pub(crate) fn unprovided(error: &yoagent_rutis::rows::RowsNotRunning) -> Option<Vec<String>> {
-    let rows: Vec<Waiting> = error
-        .rows
-        .iter()
-        .map(|row| Waiting {
-            state: &row.state,
-            missing: row.missing.as_deref(),
-            reasons: row.waits.iter().map(|wait| &wait.reason).collect(),
-        })
-        .collect();
-    unprovided_of(&rows)
-}
-
-/// [`unprovided`] over plain rows (its unit tests build them).
-pub(crate) fn unprovided_of(rows: &[Waiting]) -> Option<Vec<String>> {
-    use rutis_loader::report::WaitReason;
-    use yoagent_rutis::rows::RowState;
-    let mut missing: Vec<String> = Vec::new();
-    for row in rows {
-        let names = row.missing.filter(|names| !names.is_empty())?;
-        let only = row.reasons.iter().all(|reason| {
-            matches!(
-                reason,
-                WaitReason::NoProvider { .. } | WaitReason::NoEnabledProvider { .. }
-            )
-        });
-        if *row.state != RowState::Waiting || !only {
-            return None;
-        }
-        missing.extend(names.iter().cloned());
-    }
-    missing.sort();
-    missing.dedup();
-    (!missing.is_empty()).then_some(missing)
-}
-
 /// How a refusal for services DSH plugins wait for begins.
 pub(crate) const DSH_WAIT_FOR: &str = "DSH plugins wait for services nobody provides";
 
@@ -2913,145 +2560,6 @@ fn dsh_missing(missing: &[String], plan: &plugins::Plan, host_services: bool) ->
         false => format!(" ({})", hints.join("; ")),
     };
     format!("{DSH_WAIT_FOR}: {}{hints}", missing.join(", ")).into()
-}
-
-/// One look by `adapters/dsh/probe-services.ts`, in the DSH runtime
-/// `runtime` (`dsh`, or one `load_plugin` added), after `wait_ms`: the
-/// services missing; an error for modules that cannot be imported, an
-/// answer not in its shape, or a probe that fails or does not answer. The
-/// probe is unloaded however it went.
-pub(crate) async fn probe_services(
-    host: &mut PluginHost,
-    runtime: &str,
-    base: &Path,
-    modules: &[String],
-    names: &[&str],
-    wait_ms: u64,
-) -> Result<Vec<String>, BoxError> {
-    let out = tempfile::NamedTempFile::new()?.into_temp_path();
-    std::fs::remove_file(&out)?;
-    let id = match runtime {
-        "dsh" => "yobuild:dsh-services".to_owned(),
-        added => format!("yobuild:dsh-services:{added}"),
-    };
-    let id = id.as_str();
-    // What had stopped already is another's: only what stops meanwhile
-    // (the probe, or the runtime under it) fails it. An added runtime's
-    // rows are said apart.
-    let stopped = |host: &PluginHost| {
-        let mut all = host.stopped(&[]);
-        all.extend(host.added_stopped(runtime));
-        all
-    };
-    let before = stopped(host);
-    host.load([Row::new(id, base.join("probe-services.ts").display())
-        .runtime(runtime)
-        .config(serde_json::json!({
-            "modules": modules,
-            "names": names,
-            "base": base,
-            "out": &*out,
-            "waitMs": wait_ms,
-        }))])
-    .await?;
-    let deadline = Instant::now() + Duration::from_millis(wait_ms) + Duration::from_secs(15);
-    let answer = loop {
-        // `writeFileSync` creates the file before it writes: read again
-        // until it holds whole JSON (the deadline says a broken one).
-        if let Ok(text) = std::fs::read_to_string(&out) {
-            if serde_json::from_str::<serde_json::Value>(&text).is_ok() {
-                break Ok(text);
-            }
-        }
-        let failures: Vec<String> = stopped(host)
-            .into_iter()
-            .filter(|f| !before.contains(f))
-            .collect();
-        if !failures.is_empty() {
-            break Err(format!(
-                "the DSH service check failed: {}",
-                failures.join("; ")
-            ));
-        }
-        if Instant::now() >= deadline {
-            break Err(format!(
-                "the DSH service check gave no answer: {:?}",
-                host.status()
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    // A probe that cannot be unloaded is said, not taken for its answer.
-    if let Err(e) = host.unload(id).await {
-        tracing::warn!("unloading the DSH service check: {e}");
-    }
-    let text = answer?;
-    let broken = || format!("the DSH service check answered {text:?}");
-    let found: serde_json::Value = serde_json::from_str(&text).map_err(|_| broken())?;
-    let errors = found["importErrors"].as_object().ok_or_else(broken)?;
-    if !errors.is_empty() {
-        return Err(format!(
-            "DSH plugins that cannot be imported: {}",
-            serde_json::Value::Object(errors.clone())
-        )
-        .into());
-    }
-    let missing = found["missing"].as_array().ok_or_else(broken)?;
-    Ok(missing
-        .iter()
-        .map(|m| m.as_str().map(str::to_owned).ok_or_else(broken))
-        .collect::<Result<_, _>>()?)
-}
-
-/// Waits until each of `handlers` — (name, row) — is registered by that
-/// row, and each row of `judges` has registered a handler judging calls
-/// (`before_tool`; any one of its handlers will do); a plugin that failed
-/// meanwhile fails it at once.
-async fn wait_for(
-    bridge: &RutisBridge,
-    handlers: &[(&str, &str)],
-    judges: &[String],
-    host: &PluginHost,
-) -> Result<(), BoxError> {
-    let registry = bridge.registry().clone();
-    let missing = || -> Vec<String> {
-        let have = registry.handlers();
-        let mut missing: Vec<String> = handlers
-            .iter()
-            .filter(|(name, row)| !have.iter().any(|h| h.name() == *name && h.owner() == *row))
-            .map(|(name, row)| format!("{name} (from row {row})"))
-            .collect();
-        for row in judges {
-            let judging = have
-                .iter()
-                .any(|h| h.owner() == row && h.hooks().contains(&"before_tool"));
-            if !judging {
-                missing.push(format!(
-                    "a call judge (before_tool) from the policy plugin's row {row} (does it inject `yoagent`?)"
-                ));
-            }
-        }
-        missing
-    };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let failures = host.stopped(&[]);
-        if !failures.is_empty() {
-            return Err(failures.join("; ").into());
-        }
-        let missing = missing();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "plugins did not register {missing:?} in 60 s: {:?}",
-                host.status()
-            )
-            .into());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 fn limits(manifest: &Manifest) -> ExecutionLimits {
@@ -3497,13 +3005,9 @@ fn without_from(
         .iter()
         .filter(|name| !env.contains_key(*name))
         .map(Into::into)
-        .chain(crate::frontend::host::not_inherited(
-            vars,
-            |name| crate::environment::kept(name) || set_here(name),
-            // yoagent's transport starts it, not rutis: no fresh channel
-            // token is set on it, so one here is this process's own.
-            false,
-        ))
+        .chain(crate::frontend::host::not_inherited(vars, |name| {
+            crate::environment::kept(name) || set_here(name)
+        }))
         .collect();
     if let Some(name) = names.iter().find(|n| n.to_str().is_none()) {
         return Err(format!(
@@ -3835,60 +3339,6 @@ mod tests {
         );
     }
 
-    /// Said as "nobody provides" only when every row waits, and only for
-    /// services nobody provides: a failed provider, a cycle, a row that
-    /// failed or loads, or a wait with no names leaves rutis's own words.
-    #[test]
-    fn unprovided_only_when_every_wait_has_no_provider() {
-        use rutis_loader::report::WaitReason;
-        use yoagent_rutis::rows::RowState;
-        let (no, none_enabled) = (
-            WaitReason::NoProvider {
-                like: Some("fs".into()),
-            },
-            WaitReason::NoEnabledProvider { like: None },
-        );
-        let failed = WaitReason::ProviderFailed {
-            row: "p".into(),
-            error: "boom".into(),
-        };
-        let (waiting, failed_row) = (RowState::Waiting, RowState::Failed);
-        let (fs, both) = (vec!["fs".to_owned()], vec!["fs".to_owned(), "a".to_owned()]);
-        fn row<'a>(
-            state: &'a RowState,
-            missing: Option<&'a Vec<String>>,
-            reasons: Vec<&'a WaitReason>,
-        ) -> Waiting<'a> {
-            Waiting {
-                state,
-                missing: missing.map(Vec::as_slice),
-                reasons,
-            }
-        }
-        assert_eq!(
-            unprovided_of(&[
-                row(&waiting, Some(&fs), vec![&no]),
-                row(&waiting, Some(&both), vec![&no, &none_enabled]),
-            ]),
-            Some(vec!["a".to_owned(), "fs".to_owned()])
-        );
-        // Another reason beside it: not the whole story.
-        assert_eq!(
-            unprovided_of(&[row(&waiting, Some(&fs), vec![&no, &failed])]),
-            None
-        );
-        // A row that failed, or one waiting with nothing missing.
-        assert_eq!(
-            unprovided_of(&[
-                row(&waiting, Some(&fs), vec![&no]),
-                row(&failed_row, None, vec![])
-            ]),
-            None
-        );
-        assert_eq!(unprovided_of(&[row(&waiting, Some(&vec![]), vec![])]), None);
-        assert_eq!(unprovided_of(&[]), None);
-    }
-
     #[test]
     fn what_to_do_is_said_for_stopped_failed_and_rejected_runs_only() {
         let turns = "[Agent stopped: Max turns reached (50/50)]";
@@ -3898,11 +3348,11 @@ mod tests {
         assert!(what_to_do(RunOutcome::Stopped, None)
             .unwrap()
             .starts_with("a plugin stopped the run"));
-        assert!(what_to_do(
-            RunOutcome::Rejected,
-            Some("input rejected: the plugin host is not running (shut down)")
-        )
-        .is_some());
+        assert!(what_to_do(RunOutcome::Error, Some("Auth error: HTTP 401")).is_some());
+        assert_eq!(
+            what_to_do(RunOutcome::Rejected, Some("input rejected: no")),
+            None
+        );
         assert_eq!(what_to_do(RunOutcome::Error, None), None);
         assert_eq!(what_to_do(RunOutcome::Completed, Some(turns)), None);
         assert_eq!(what_to_do(RunOutcome::Aborted, Some(turns)), None);
@@ -4277,87 +3727,32 @@ mod tests {
         assert!(!runs("files__write_file") && !runs("read_text_file") && !runs("todos"));
     }
 
+    /// A plugin's allowed tool is freed only when its own process offered
+    /// it in that run; the agent's own name never.
     #[test]
     fn a_plugin_s_allowed_tool_comes_only_from_that_plugin() {
-        use yoagent_rutis::ToolOwner;
-        let dir = tempfile::tempdir().unwrap();
-        let ext = dir.path().join("a.ts");
-        std::fs::write(&ext, "").unwrap();
-        let ext = std::fs::canonicalize(&ext).unwrap();
-        let adapters = Adapters {
-            pi: "pi-extensions-x1".into(),
-            dsh: "dsh-tools-x1".into(),
-        };
-        let pi = Offerer::Pi(vec![ext.clone()]);
-        let dsh_a = Offerer::Dsh(vec!["plugin:a".into(), "plugin:a:x".into()]);
-        let words = Offerer::Rutis("plugin:words".into());
-        let from_a =
-            ToolOwner::new("pi-extensions-x1", "pi").with_source(ext.display().to_string());
-        let from_b = ToolOwner::new("pi-extensions-x1", "pi").with_source("/elsewhere/b.ts");
-        let no_source = ToolOwner::new("pi-extensions-x1", "pi");
-        let dsh = ToolOwner::new("dsh-tools-x1", "dsh");
-        let rutis = ToolOwner::new("words", "plugin:words");
-        let no_row = ToolOwner::new("words", "language plugin (session 1)");
-        let offers = |o: &Offerer, owner: &ToolOwner| o.offers(owner, &adapters);
-        // The same file by another path (a symlink, `..`): still that file.
-        #[cfg(unix)]
-        {
-            let link = dir.path().join("link");
-            std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-            let via_link = ToolOwner::new("pi-extensions-x1", "pi")
-                .with_source(link.join("sub/../a.ts").display().to_string());
-            std::fs::create_dir(dir.path().join("sub")).unwrap();
-            assert!(offers(&pi, &via_link));
-        }
-        // pi: the pi row's adapter handler and one of the plugin's files.
-        assert!(offers(&pi, &from_a));
-        assert!(!offers(&pi, &from_b) && !offers(&pi, &no_source) && !offers(&pi, &dsh));
-        // The adapter's handler name from another row, or the pi row's
-        // file claimed by another handler: not the pi plugin.
-        let name_elsewhere =
-            ToolOwner::new("pi-extensions-x1", "plugin:x").with_source(ext.display().to_string());
-        let other_handler = ToolOwner::new("words", "pi").with_source(ext.display().to_string());
-        assert!(!offers(&pi, &name_elsewhere) && !offers(&pi, &other_handler));
-        // DSH: the dsh row's adapter handler, or the plugin's own rows.
-        assert!(offers(&dsh_a, &dsh));
-        assert!(offers(&dsh_a, &ToolOwner::new("own", "plugin:a:x")));
-        assert!(!offers(&dsh_a, &ToolOwner::new("own", "plugin:b")));
-        assert!(!offers(&dsh_a, &ToolOwner::new("dsh-tools-x1", "plugin:x")));
-        assert!(!offers(&dsh_a, &from_a) && !offers(&dsh_a, &rutis));
-        // rutis: its own row, exactly.
-        assert!(offers(&words, &rutis));
-        assert!(!offers(&words, &ToolOwner::new("words", "plugin:words2")));
-        assert!(!offers(&words, &ToolOwner::new("words", "plugin:other")));
-        assert!(!offers(&words, &dsh) && !offers(&words, &from_a));
-        // A handler from no row is nobody's.
-        for o in [&pi, &dsh_a, &words] {
-            assert!(!offers(o, &no_row));
-        }
-    }
-
-    #[test]
-    fn the_agents_own_tool_is_never_freed_by_a_plugins_offer() {
-        let (session, _driver) = Session::new(false);
-        drop(session);
-        let registry = Arc::new(yoagent_rutis::registry::Registry::default());
-        let offerers: HashMap<String, Vec<Offerer>> = [(
-            "web_fetch".to_owned(),
-            vec![Offerer::Rutis("plugin:w".into())],
-        )]
-        .into();
-        let adapters = Adapters {
-            pi: "pi-extensions-x1".into(),
-            dsh: "dsh-tools-x1".into(),
-        };
-        let check = offered_check(
-            registry,
-            offerers,
-            adapters,
-            ["web_fetch".to_owned()].into(),
-            Arc::default(),
+        let offered = Arc::new(process::Offered::default());
+        offered.record("run-1", "words", ["count".to_owned()].into());
+        offered.record(
+            "run-1",
+            "other",
+            ["shout".to_owned(), "web_fetch".to_owned()].into(),
         );
+        let offerers: HashMap<String, Vec<Offerer>> = [
+            ("count".to_owned(), vec![Offerer::Process("words".into())]),
+            ("shout".to_owned(), vec![Offerer::Process("words".into())]),
+            (
+                "web_fetch".to_owned(),
+                vec![Offerer::Process("other".into())],
+            ),
+        ]
+        .into();
+        let check = offered_check(offerers, ["web_fetch".to_owned()].into(), offered);
+        assert!(check("run-1", "count"));
+        assert!(!check("run-2", "count"), "another run");
+        assert!(!check("run-1", "shout"), "offered by another plugin");
         assert!(!check("run-1", "web_fetch"), "the agent's own name");
-        assert!(!check("run-1", "other"), "offered by nobody");
+        assert!(!check("run-1", "none"), "offered by nobody");
     }
 
     #[test]
@@ -4595,25 +3990,6 @@ mod tests {
         }
     }
 
-    /// Each runtime keeps its own plugins' grant; only the terminal UI's
-    /// runtime keeps pi-tui's settings.
-    #[test]
-    fn each_runtime_keeps_its_own_grant_and_only_ui_the_terminal_settings() {
-        let plan = plugins::Plan {
-            env: vec![
-                ("pi".to_owned(), vec!["TAVILY_API_KEY".to_owned()]),
-                ("rutis-0".to_owned(), vec!["PI_LENS_*".to_owned()]),
-            ],
-            ..plugins::Plan::default()
-        };
-        let ui = super::kept_for("ui", &plan);
-        assert_eq!(ui, crate::environment::UI_KEPT);
-        assert!(ui.iter().any(|e| e == "PI_HYPERLINKS"));
-        assert_eq!(super::kept_for("pi", &plan), ["TAVILY_API_KEY"]);
-        assert_eq!(super::kept_for("rutis-0", &plan), ["PI_LENS_*"]);
-        assert!(super::kept_for("dsh", &plan).is_empty());
-    }
-
     /// A stdio server's `-u` list, exactly: the withheld credentials once,
     /// every name not kept, but what its own `env` sets and the kept set.
     #[cfg(unix)]
@@ -4708,11 +4084,7 @@ mod tests {
                 false,
                 (true, true),
             ),
-            (
-                "[[plugin]]\nrutis = \"./r.ts\"\nruntime = \"node\"\n",
-                false,
-                (false, false),
-            ),
+            ("[[plugin]]\nplugin = \"./r.ts\"\n", false, (false, false)),
             ("", true, (false, true)),
         ] {
             assert_eq!(
@@ -4734,10 +4106,7 @@ mod tests {
             &m("[extend]\nkinds = [\"remote\", \"pi\"]\n"),
             false
         ));
-        assert!(needs_node(
-            &m("[[plugin]]\nrutis = \"./r.ts\"\nruntime = \"node\"\n"),
-            false
-        ));
+        assert!(needs_node(&m("[[plugin]]\nplugin = \"./r.ts\"\n"), false));
         assert!(needs_node(
             &m("[[mcp]]\nname = \"s\"\nnpm = \"srv@1.0.0\"\n"),
             false
@@ -5166,8 +4535,7 @@ dsh = "./e.ts"
 config = { home = "${HOME}" }
 [[plugin]]
 name = "granted"
-rutis = "./g.ts"
-runtime = "node"
+plugin = "./g.ts"
 config = { key = "${ACME_KEY}" }
 grants = { env = ["OPENAI_API_KEY"] }
 [[mcp]]

@@ -50,7 +50,17 @@ registerHooks({
   },
 });
 
-const { name, dir, rows, wait, loading, needs = [] } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+// `tools: true` (a package the agent loaded itself): its tools only, listed
+// once as it starts; no dialogs and no host service is there for its rows.
+const {
+  name,
+  dir,
+  rows,
+  wait,
+  loading,
+  needs = [],
+  tools: toolsOnly,
+} = JSON.parse(readFileSync(process.argv[2], "utf8"));
 
 // One plugin's stray rejection must not end every DSH plugin: said, and
 // the process goes on (an exception still ends it, as it must).
@@ -109,11 +119,11 @@ const methods = (value) => {
 };
 // A line beginning `[dsh-host] ` is the DSH host's own (yobuild reads its
 // warnings): from any other row it is marked as a plugin's.
-const HOSTS = "[dsh-host]";
+const HOSTS = ["[dsh-host]", "[dsh] the row "];
 const logAs = (own) =>
   async function log_(level, message, context) {
     let text = String(message);
-    if (!own && text.startsWith(HOSTS)) text = `[dsh plugin] ${text}`;
+    if (!own && HOSTS.some((prefix) => text.startsWith(prefix))) text = `[dsh plugin] ${text}`;
     const line = [text, level, context?.run_id ? { runId: context.run_id } : undefined];
     if (early) early.push(line);
     else log(...line);
@@ -237,9 +247,11 @@ try {
   const { Context } = await load("@deepseek-ai/cordis");
   ctx = new Context();
   ctx.provide("yoagent", yoagent);
-  ctx.provide("ui", ui);
-  ctx.provide("host_session", hostSession);
-  ctx.provide("host_workspace", hostWorkspace);
+  if (!toolsOnly) {
+    ctx.provide("ui", ui);
+    ctx.provide("host_session", hostSession);
+    ctx.provide("host_workspace", hostWorkspace);
+  }
   // What Cordis catches and only logs (a listener or an effect that threw,
   // a row that failed later): to the host's log.
   ctx.logger?.exporter?.({
@@ -249,7 +261,7 @@ try {
       try {
         if (message.type !== "error" && message.type !== "warn") return;
         const level = message.type;
-        const text = `[dsh] ${message.name}: ${ctx.logger(message.name).constructor.format({ colors: 0 }, message)}`;
+        const text = `[dsh] cordis ${message.name}: ${ctx.logger(message.name).constructor.format({ colors: 0 }, message)}`;
         if (early) early.push([text, level, undefined]);
         else log(text, level);
       } catch {}
@@ -294,7 +306,9 @@ try {
       () => failed.fiber._error,
       (error) => error,
     );
-    throw new Error(`\`${failed.id}\` failed as it started: ${error?.message ?? error ?? "Cordis gives no reason"}`);
+    // (A row's own words never read as this host's `DSH_WAITING` list.)
+    const why = String(error?.message ?? error ?? "Cordis gives no reason").replaceAll("DSH_WAITING", "DSH-WAITING");
+    throw new Error(`\`${failed.id}\` failed as it started: ${why}`);
   }
   const slow = loaded.find((entry) => state(entry) === 1);
   if (slow) throw new Error(`\`${slow.id}\` was still starting after ${Math.round((Date.now() - begun) / 1000)} s`);
@@ -367,7 +381,7 @@ const tools = (handler, specs, run) =>
     parameters: tool.parameters ?? { type: "object", properties: {} },
     execute: (args, context) =>
       during(context, async () => {
-        await attached();
+        if (!toolsOnly) await attached();
         return toolResult(
           await handler.call_tool({
             ...run,
@@ -426,6 +440,36 @@ process.exit = (code) => {
 };
 
 const idle = new AbortController();
+if (toolsOnly) {
+  // One stand-in run for the session. A row's `apply` may still be
+  // registering its tools as the adapter's handler appears: a moment.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const run = { run_id: `loaded-${name}`, label: null, depth: 0, delegated_by: null, parent_run_id: null };
+  const listed = [];
+  let unlisted;
+  try {
+    for (const { handler } of [...handlers])
+      listed.push(...tools(handler, (await handler.tools?.({ ...run, signal: idle.signal })) ?? [], run));
+  } catch (error) {
+    unlisted = error instanceof Error ? error : new Error(String(error));
+  }
+  definePlugin({
+    name,
+    tools: listed.map((tool) => ({
+      ...tool,
+      execute: (args, context) => {
+        said();
+        return tool.execute(args, context);
+      },
+    })),
+    onInitialize() {
+      // What the rows said as they loaded: now, not at the first call.
+      said();
+      if (unlisted) throw unlisted;
+    },
+  });
+  await new Promise(() => {});
+}
 definePlugin({
   name,
   hooks,
@@ -443,7 +487,14 @@ definePlugin({
     const all = [];
     const names = new Set();
     for (const { name: handlerName, handler } of [...handlers]) {
-      const specs = (await handler.tools?.({ ...run, signal: idle.signal })) ?? [];
+      // One handler's failure costs the run its tools, not every plugin's.
+      let specs;
+      try {
+        specs = (await handler.tools?.({ ...run, signal: idle.signal })) ?? [];
+      } catch (error) {
+        log(`[dsh] the tools of handler ${handlerName} are left out of this run: ${error?.message ?? error}`, "warn");
+        continue;
+      }
       const fresh = specs.filter((tool) => {
         if (!names.has(tool.name)) return names.add(tool.name);
         log(`[dsh] the tool ${tool.name} of handler ${handlerName} is left out: another handler offers one of that name`, "warn");

@@ -20,6 +20,7 @@ pub mod services;
 pub mod session;
 pub mod terminal;
 pub mod ui_plugins;
+pub mod value;
 pub mod web;
 
 pub use protocol::{

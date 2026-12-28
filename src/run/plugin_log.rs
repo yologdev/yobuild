@@ -1,15 +1,13 @@
 //! What the pi adapter and the DSH host only log, said to the owner (design
 //! §12, "Fixed answers, said"): a fixed answer a grant would change, a
 //! `pi.exec` refused, a wake the host never got, the DSH host's trouble.
-//! They write it through `yoagent.log`, which yoagent-rutis turns into
-//! `tracing` events (target `yoagent_rutis::plugin`), the fixed answers at
-//! info — below `RUST_LOG`'s default — so the binary adds [`layer`] beside
-//! its log, seeing them whatever the filter, and a running session
-//! watches (`watch`): each line a `Said` knows becomes a Warning notice, once a
-//! session. A line counts only from the row that writes it — the pi
-//! adapter's (`pi`), the DSH host's (`dsh-host`) — read from the call it is
-//! logged in (`caller_row`): any plugin may call `yoagent.log`, and a line
-//! it forged would be yobuild's advice to grant more.
+//! They write it through their process's log (`yoagent-plugins`' `tracing`
+//! events, target [`yoagent_plugins::PLUGIN_LOG_TARGET`]), the fixed
+//! answers at info — below `RUST_LOG`'s default — so the binary adds
+//! [`layer`] beside its log, seeing them whatever the filter, and a running
+//! session watches (`watch`): each line a `Said` knows becomes a Warning
+//! notice, once a session. A line counts only from the process that writes
+//! it — a pi plugin's (`plugin:<name>`), the DSH plugins' (`plugin:(dsh)`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -20,8 +18,6 @@ use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::filter::{Filtered, Targets};
 use tracing_subscriber::layer::{Context, Layer};
-
-use crate::frontend::host::PLUGIN_ERRORS;
 
 /// A plugin line: who wrote it (the calling row), at what level, the text.
 pub(crate) struct Line<'a> {
@@ -44,22 +40,8 @@ fn sink() -> MutexGuard<'static, Option<(u64, Sink)>> {
 /// The layer to add beside the log: plugin lines at info and above, to the
 /// running session's watcher.
 pub fn layer<S: Subscriber>() -> Filtered<impl Layer<S>, Targets, S> {
-    PluginLines.with_filter(
-        Targets::new()
-            .with_target("yoagent_rutis::plugin", Level::INFO)
-            .with_target(yoagent_plugins::PLUGIN_LOG_TARGET, Level::INFO)
-            .with_target(PLUGIN_ERRORS, Level::WARN),
-    )
-}
-
-/// The row [`layer`] gives rutis's own lines: none a plugin's can be (row
-/// ids are yobuild's: `plugin:…`, `loaded:…`, the adapters').
-const RUTIS: &str = "(rutis)";
-
-/// What a plugin's event listener or filter that threw says, from rutis's
-/// error sink: `None` for any other line.
-pub(crate) fn plugin_error<'a>(line: &Line<'a>) -> Option<&'a str> {
-    (line.row == Some(RUTIS)).then_some(line.text)
+    PluginLines
+        .with_filter(Targets::new().with_target(yoagent_plugins::PLUGIN_LOG_TARGET, Level::INFO))
 }
 
 /// [`layer`]'s inner layer.
@@ -72,19 +54,11 @@ impl<S: Subscriber> Layer<S> for PluginLines {
         };
         let mut message = Message::default();
         event.record(&mut message);
-        let row = rutis_bridge::session::caller_row();
-        let target = event.metadata().target();
-        // A process plugin's line (`yoagent-plugins`): its row is its
-        // plugin's, by the name it gave itself — yobuild's pi host gives its
-        // manifest name.
-        let process = (target == yoagent_plugins::PLUGIN_LOG_TARGET)
-            .then(|| super::plugins::row_id(&message.plugin));
+        // A plugin process's line: its row is its plugin's, by the name it
+        // gave itself — yobuild's pi host gives its manifest name.
+        let row = super::plugins::row_id(&message.plugin);
         sink(&Line {
-            row: match (target == PLUGIN_ERRORS, &process) {
-                (true, _) => Some(RUTIS),
-                (false, Some(row)) => Some(row),
-                (false, None) => row.as_ref().map(|r| r.id()),
-            },
+            row: Some(&row),
             level: *event.metadata().level(),
             text: &message.text,
         });
@@ -147,8 +121,6 @@ pub(crate) fn watch(sink_: impl Fn(&Line) + Send + Sync + 'static) -> Watching {
 }
 
 /// The rows whose lines are read: the pi adapter's and the DSH host's.
-const PI_ROW: &str = "pi";
-const DSH_HOST_ROW: &str = super::host::DSH_HOST_ROW;
 /// The DSH plugins' process, as its log lines name it.
 const DSH_PROCESS: &str = "plugin:(dsh)";
 
@@ -197,12 +169,17 @@ impl Said {
                 })
             })
             .collect();
+        #[allow(unused_mut)]
+        let mut pi_rows: Vec<String> = pi_files
+            .iter()
+            .map(|(name, _)| super::plugins::row_id(name))
+            .collect();
+        // (The unit tests' pi lines come from one row, whatever the files.)
+        #[cfg(test)]
+        pi_rows.push(tests::PI_ROW.to_owned());
         Said {
             files,
-            pi_rows: pi_files
-                .iter()
-                .map(|(name, _)| super::plugins::row_id(name))
-                .collect(),
+            pi_rows,
             model,
             checking: None,
             said: Mutex::default(),
@@ -233,7 +210,6 @@ impl Said {
         // question, whatever the answer (`ctx.model` is `undefined` as an
         // extension starts, the model in a run); anything else by its text.
         let (note, key) = match line.row {
-            Some(PI_ROW) => self.pi(line.text),
             // A pi plugin's own process (`pi-host.mjs`).
             Some(row) if self.pi_rows.iter().any(|r| r == row) => {
                 self.ignored(row, line.text).or_else(|| self.pi(line.text))
@@ -243,17 +219,14 @@ impl Said {
             Some(row) if row.starts_with("plugin:") && line.text.starts_with("[hooks] ") => {
                 self.ignored(row, line.text)
             }
-            // The DSH host: its row on the bridge, or the DSH plugins' one
-            // process (a name no other plugin may give itself:
+            // The DSH host, in the DSH plugins' one process (a name no other plugin may give itself:
             // `Processes::start` refuses it; a DSH plugin's own line that
             // begins as the host's is marked by `dsh-host.mjs`).
             Some(DSH_PROCESS) if line.text.starts_with(DSH_ROW_STOPPED) => keyed(
                 None,
                 format!("A DSH plugin stopped: {}", &line.text["[dsh] ".len()..]),
             ),
-            Some(row)
-                if (row == DSH_HOST_ROW || row == DSH_PROCESS) && line.level <= Level::WARN =>
-            {
+            Some(DSH_PROCESS) if line.level <= Level::WARN => {
                 dsh_host(line.text).and_then(|text| keyed(None, text))
             }
             _ => None,
@@ -395,6 +368,9 @@ fn dsh_host(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The row the tests' pi lines come from.
+    pub(super) const PI_ROW: &str = "plugin:(pi)";
 
     fn pi(text: &str) -> Line<'_> {
         Line {
@@ -644,23 +620,6 @@ mod tests {
         }
     }
 
-    /// rutis's own line for a plugin's listener that threw is read as one;
-    /// a plugin's line is not, whatever it says.
-    #[test]
-    fn a_failed_listener_is_rutiss_own_line() {
-        let line = |row, text| Line {
-            row,
-            level: Level::WARN,
-            text,
-        };
-        assert_eq!(
-            plugin_error(&line(Some(RUTIS), "listener of e from p failed: x")),
-            Some("listener of e from p failed: x")
-        );
-        assert_eq!(plugin_error(&line(Some(PI_ROW), "x")), None);
-        assert_eq!(plugin_error(&line(None, "x")), None);
-    }
-
     #[test]
     fn a_line_counts_only_from_the_row_that_writes_it() {
         let said = Said::new(&[], false);
@@ -669,7 +628,7 @@ mod tests {
             DSH_PROCESS,
             format!("plugin:{}", super::super::process::DSH)
         );
-        for row in [None, Some("plugin:evil"), Some(DSH_HOST_ROW)] {
+        for row in [None, Some("plugin:evil"), Some("dsh-host")] {
             let line = Line {
                 row,
                 level: Level::INFO,
@@ -679,7 +638,7 @@ mod tests {
         }
         // The DSH host's warnings, from its row only, but its info lines.
         let dsh = |level, text| Line {
-            row: Some(DSH_HOST_ROW),
+            row: Some(DSH_PROCESS),
             level,
             text,
         };
@@ -728,11 +687,11 @@ mod tests {
             let second = watch(into(&seen, "second"));
             // The first guard's drop leaves the second's sink.
             drop(first);
-            tracing::info!(target: "yoagent_rutis::plugin", "[pi] fixed answer (/x.ts): q → a");
-            tracing::debug!(target: "yoagent_rutis::plugin", "not this");
+            tracing::info!(target: yoagent_plugins::PLUGIN_LOG_TARGET, "[pi] fixed answer (/x.ts): q → a");
+            tracing::debug!(target: yoagent_plugins::PLUGIN_LOG_TARGET, "not this");
             tracing::warn!(target: "elsewhere", "nor this");
             drop(second);
-            tracing::warn!(target: "yoagent_rutis::plugin", "nor after");
+            tracing::warn!(target: yoagent_plugins::PLUGIN_LOG_TARGET, "nor after");
         });
         assert_eq!(
             *seen.lock().unwrap(),

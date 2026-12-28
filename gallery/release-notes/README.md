@@ -17,15 +17,17 @@ yet."*
 
 It is the gallery's agent with **a tool of its own**. None of the parts
 yobuild lists reads git history in an agent that may not write. So the
-coding agent wrote one small rutis plugin for it, and that plugin is the
+coding agent wrote one small plugin for it, and that plugin is the
 whole of its custom code.
 
 ## What it is made of
 
-- **Its tool:** `plugins/git-history.ts`, a rutis plugin in its own npm
-  package (`plugins/package.json`, with `@arcships/rutis` and
-  `@arcships/rutis-runtime` 0.20.0: built on 0.12.0, the pin alone
-  moved by hand when yobuild moved to rutis 0.19, then 0.20). It offers
+- **Its tool:** `plugins/git-history.ts`, a yoagent plugin: one file,
+  started as a process of its own (`plugin = "./plugins/git-history.ts"`),
+  with no package to install. (It was built as a rutis plugin; when
+  yobuild 0.4 stopped loading those, its last lines — how it registers
+  its tool — were moved by hand to yobuild's plugin SDK, and the
+  manifest's two lines with them. What the tool does was not touched.) It offers
   one tool, allowed: `release_commits`. It returns the commits after the
   highest `vX.Y.Z` tag in HEAD's history, or after the tag you name,
   newest first, each with its subject, body and changed files.
@@ -63,21 +65,11 @@ whole of its custom code.
   `deepseek/deepseek-flash`).
 - `yobuild` installed (see yobuild's README), with Node 22.19+ and npm
   11.19+ on PATH, and `git`.
-- **Once, before the first run:** its plugin's package installed. yobuild
-  installs the plugins an agent pins, but not a plugin of the agent's own.
-  `yobuild new --from` prints the command for your copy:
-
-  ```sh
-  cd <your copy>/plugins && npm ci --ignore-scripts
-  ```
-
-  Until then `yobuild check` and `run` refuse, naming that command.
 
 ## Run it
 
 Get a copy of its folder with `yobuild new my-release-notes --from
-release-notes` (the paths below then name that folder), and install its
-plugin's package as above.
+release-notes` (the paths below then name that folder).
 
 ```sh
 cd path/to/your-project
@@ -110,7 +102,7 @@ little:
 
 2026-10-30, `deepseek/deepseek-flash`, `--once`, in the sample repository
 the tests make, from a copy made with `yobuild new --from release-notes`
-(its plugin's package installed with `npm ci --ignore-scripts`). The task
+(then still a rutis plugin, its package installed). The task
 was `scripts/demo.task`:
 - **Calls:** one `release_commits` and two `read_file`s. Plugin time was
   471 ms; its runtime took 63 MB.

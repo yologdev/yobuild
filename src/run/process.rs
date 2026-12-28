@@ -425,7 +425,10 @@ impl Function {
         let question = Question::from_json(&given).map_err(refused)?;
         // The agent is told the answer as `[Owner's answer to #N]
         // <question>\n<answer>`: more lines could read as the owner's.
-        let lines = |text: &str| text.contains(['\n', '\r']);
+        // (Any control character, and Unicode's line and paragraph breaks.)
+        let lines = |text: &str| {
+            text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        };
         if lines(question.question()) || question.options().iter().any(|o| lines(o)) {
             return Err(refused(
                 "a plugin's question and options are one line each (`why` may have more)".into(),
@@ -448,7 +451,7 @@ impl Function {
 pub(crate) struct Offered(Mutex<VecDeque<(String, String, HashSet<String>)>>);
 
 impl Offered {
-    fn record(&self, run: &str, plugin: &str, tools: HashSet<String>) {
+    pub(super) fn record(&self, run: &str, plugin: &str, tools: HashSet<String>) {
         let mut runs = self.0.lock().unwrap_or_else(|e| e.into_inner());
         runs.push_back((run.to_owned(), plugin.to_owned(), tools));
         // The oldest run's records go, whole, past `RUNS_KEPT` runs.
@@ -609,6 +612,114 @@ pub(crate) fn runs_as(plugin: &crate::manifest::Plugin) -> &str {
         PluginKind::Dsh(_) => DSH,
         _ => &plugin.name,
     }
+}
+
+/// A folder for start files: under the cache's home, which no confined
+/// plugin can write (the sandbox leaves the temp folders writable: there,
+/// one plugin could put its own adapter in the file of the next); 0700,
+/// removed when dropped. Without a home, a temporary folder.
+fn start_folder(home: Option<&Path>) -> Result<tempfile::TempDir, BoxError> {
+    let Some(home) = home else {
+        return Ok(tempfile::tempdir()?);
+    };
+    let parent = home.join("runtime").join("starts");
+    std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    // (What a killed yobuild left: named so that the cache's own cleaning
+    // takes it, an hour old. A start file is read once, as its plugin
+    // starts.)
+    crate::install::remove_old_partials(&parent);
+    let folder = tempfile::Builder::new()
+        .prefix("start.partial-")
+        .tempdir_in(&parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(folder.path(), private)
+            .map_err(|e| format!("{}: {e}", folder.path().display()))?;
+    }
+    Ok(folder)
+}
+
+/// A package the agent loaded itself (`load_plugin`), as its process is
+/// told to start it: with its tools only.
+pub(crate) enum LoadedStart {
+    /// A pi package: the pi adapter's file and its config (no grants).
+    Pi { adapter: PathBuf, config: Json },
+    /// A DSH package: the DSH folder and the rows, in order.
+    Dsh { dir: PathBuf, rows: Vec<Json> },
+}
+
+/// A loaded package's process: its plugin, and what it started from (kept
+/// while it runs).
+pub(crate) struct LoadedPackage {
+    pub plugin: Plugin,
+    _sdk: Sdk,
+    _folder: tempfile::TempDir,
+}
+
+/// Starts a loaded package as `name`: yobuild's pi or DSH host in its
+/// tools-only mode (`tools: true` in its start file — the package's tools
+/// listed once, no hook asked, no host function granted), with the kept
+/// environment and nothing passed, confined by `sandbox`, in a process
+/// group of its own. Its tools are in `plugin.info()`.
+pub(crate) async fn start_loaded(
+    name: &str,
+    start: LoadedStart,
+    sandbox: Option<&crate::sandbox::Sandbox>,
+    withheld: &[String],
+    home: Option<&Path>,
+) -> Result<LoadedPackage, String> {
+    let home = home
+        .map(Path::to_owned)
+        .or_else(|| crate::install::home().ok());
+    let sdk = Sdk::installed(home.as_deref()).map_err(|e| e.to_string())?;
+    let folder = start_folder(home.as_deref()).map_err(|e| e.to_string())?;
+    let (host, told, limit) = match start {
+        LoadedStart::Pi { adapter, config } => (
+            sdk.dir.join("pi").join("pi-host.mjs"),
+            json!({ "name": name, "adapter": adapter, "config": config, "tools": true }),
+            START_TIME,
+        ),
+        LoadedStart::Dsh { dir, rows } => (
+            sdk.dir.join("dsh").join("dsh-host.mjs"),
+            json!({
+                "name": name, "dir": dir, "rows": rows, "wait": DSH_WAIT,
+                "loading": DSH_LOADING, "tools": true,
+            }),
+            DSH_START_TIME,
+        ),
+    };
+    let file = folder.path().join("package.json");
+    std::fs::write(&file, told.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+    let (program, mut args, env) = command(&host, &sdk.dir, |_| None).map_err(|e| e.to_string())?;
+    args.push(
+        file.to_str()
+            .ok_or_else(|| format!("{}: a path that is not UTF-8", file.display()))?
+            .to_owned(),
+    );
+    let (program, args, env) = super::confined(
+        sandbox,
+        super::without_passing(&program, &args, &env, withheld, &|_: &str| false),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).envs(env);
+    let options = PluginOptions::new()
+        .tools_only()
+        .own_process_group(true)
+        .with_initialize_timeout(limit);
+    let plugin = Plugin::spawn_with(command, options)
+        .await
+        .map_err(|e| e.to_string())?
+        // (A tool may take its time, as a manifest's pi or DSH tool may.)
+        .with_tool_timeout(None);
+    Ok(LoadedPackage {
+        plugin,
+        _sdk: sdk,
+        _folder: folder,
+    })
 }
 
 /// A started plugin as a notice names it: `plugin <name>`, or the DSH
@@ -830,30 +941,7 @@ impl Processes {
             // no confined plugin can write (the sandbox leaves the temp
             // folders writable: there, one plugin could put its own
             // adapter in the file of the next); 0700, removed at the end.
-            false => Some(match &home {
-                Some(home) => {
-                    let parent = home.join("runtime").join("starts");
-                    std::fs::create_dir_all(&parent)
-                        .map_err(|e| format!("{}: {e}", parent.display()))?;
-                    // (What a killed yobuild left: named so that the
-                    // cache's own cleaning takes it, an hour old. A start
-                    // file is read once, as its plugin starts.)
-                    crate::install::remove_old_partials(&parent);
-                    let folder = tempfile::Builder::new()
-                        .prefix("start.partial-")
-                        .tempdir_in(&parent)
-                        .map_err(|e| format!("{}: {e}", parent.display()))?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let private = std::fs::Permissions::from_mode(0o700);
-                        std::fs::set_permissions(folder.path(), private)
-                            .map_err(|e| format!("{}: {e}", folder.path().display()))?;
-                    }
-                    folder
-                }
-                None => tempfile::tempdir()?,
-            }),
+            false => Some(start_folder(home.as_deref())?),
         };
         // In the manifest's order, whatever their kind: a plugin's hooks
         // run in the order the plugins are listed.
@@ -1071,6 +1159,15 @@ impl Processes {
                 started.close(Duration::ZERO).await;
                 return Err(failed(format!(
                     "it names itself `{DSH}`, the name of the DSH plugins' process: give it another"
+                )));
+            }
+            // Nor another plugin's: a log line is read as its plugin's by
+            // the name the process gives itself.
+            let named = started.info().name().to_owned();
+            if named != plugin.name && manifest.plugins.iter().any(|p| p.name == named) {
+                started.close(Duration::ZERO).await;
+                return Err(failed(format!(
+                    "it names itself `{named}`, the name of another plugin of this agent: give it another"
                 )));
             }
             // A policy may ask the owner, who has `UI_TIMEOUT` to answer.

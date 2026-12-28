@@ -53,8 +53,7 @@ config = { provider = "bing", since = 1979-05-27 }
 
 [[plugin]]
 name    = "words"
-rutis   = "plugins/word_count.ts"
-runtime = "bun"
+plugin  = "./plugins/word_count.ts"
 
 [[mcp]]
 npm  = "@modelcontextprotocol/server-filesystem@1.2.3"
@@ -127,9 +126,8 @@ phone = true
             },
             Plugin {
                 name: "words".into(),
-                kind: PluginKind::Rutis {
+                kind: PluginKind::Process {
                     path: PathBuf::from("/agents/plugins/word_count.ts"),
-                    runtime: Runtime::Bun,
                 },
                 config: None,
                 allow: Vec::new(),
@@ -330,39 +328,35 @@ fn a_plugin_names_one_ecosystem_and_a_rutis_one_its_runtime() {
         error(&with("[[plugin]]\nconfig = {}\n")),
         "4:1: a [[plugin]] names exactly one of pi, dsh, rutis, plugin or hooks"
     );
-    assert_eq!(
-        error(&with("[[plugin]]\nrutis = \"./x.ts\"\n")),
-        "5:9: a rutis plugin needs a runtime: node, bun, python or go"
-    );
-    assert_eq!(
-        error(&with(
-            "[[plugin]]\nrutis = \"x@1.0.0\"\nruntime = \"node\"\n"
-        )),
-        "5:9: \"x@1.0.0\": a rutis plugin is a local file (`./plugin.ts`)"
-    );
+    // A rutis plugin of one's own no longer loads: said with what to do.
+    for text in [
+        "[[plugin]]\nrutis = \"./x.ts\"\n",
+        "[[plugin]]\nrutis = \"x@1.0.0\"\nruntime = \"node\"\n",
+    ] {
+        assert_eq!(
+            error(&with(text)),
+            format!("5:9: {}", crate::manifest::NO_RUTIS)
+        );
+    }
+    assert!(crate::manifest::NO_RUTIS.contains("name it `plugin = \"./file\"`"));
     assert_eq!(
         error(&with("[[plugin]]\npi = \"a@1.0.0\"\nruntime = \"node\"\n")),
-        "5:6: runtime is for a rutis plugin"
+        "5:6: runtime goes only with `rutis = \"yobuild:…\"` (a plugin of your own is `plugin = \"./file\"`, started by its file's name)"
     );
-    assert!(error(&with(
-        "[[plugin]]\nrutis = \"./x.ts\"\nruntime = \"ruby\"\n"
-    ))
-    .contains("unknown variant `ruby`"));
     assert_eq!(
         error(&with("[[plugin]]\npi = \"a@1.0.0\"\nconfig = 5\n")),
         "6:10: config is a table: the plugin's own settings"
     );
     let m = read(&with(
-        "[[plugin]]\nrutis = \"x.ts\"\nruntime = \"go\"\nconfig = { a = 1 }\n",
+        "[[plugin]]\nplugin = \"./x.ts\"\nconfig = { a = 1 }\n",
     ))
     .unwrap();
     assert_eq!(
         m.plugins[0],
         Plugin {
             name: "x".into(),
-            kind: PluginKind::Rutis {
+            kind: PluginKind::Process {
                 path: "/agents/x.ts".into(),
-                runtime: Runtime::Go,
             },
             config: serde_json::json!({ "a": 1 }).as_object().cloned(),
             allow: Vec::new(),
@@ -939,7 +933,7 @@ fn a_plugins_config_takes_secrets_from_the_environment() {
 
 #[test]
 fn deepseek_takes_a_budget() {
-    // Priced in yoagent's bundled table since 0.25.6 (at its peak rate).
+    // Priced in yobuild's own table (at its peak rate).
     let m = read(
         "[agent]\nname = \"a\"\nmodel = \"deepseek/deepseek-flash\"\n[limits]\nbudget_usd = 2.0\n",
     )
@@ -1268,6 +1262,19 @@ fn a_plugin_is_a_local_program_started_by_its_name() {
     ] {
         assert_eq!(Program::of(Path::new(file)), program, "{file}");
     }
+    // A name taken from the file is held to an explicit name's rule: given
+    // one, the file may be called anything.
+    for file in ["(dsh).mjs", "helper:x.mjs", "two words.mjs"] {
+        let stem = file.strip_suffix(".mjs").unwrap();
+        assert_eq!(
+            error(&plugin(&format!("plugin = \"./{file}\"\n"))),
+            format!(
+                "5:10: its name would be {stem:?}, from its file: give it a `name` (letters, digits, `-`, `_`, `.`)"
+            )
+        );
+        let named = read(&plugin(&format!("plugin = \"./{file}\"\nname = \"ok\"\n"))).unwrap();
+        assert_eq!(named.plugins[0].name, "ok");
+    }
     // Refused: what is not a path, yobuild's own names, another key beside
     // it, a pi extension's grant, a runtime.
     assert_eq!(
@@ -1290,7 +1297,7 @@ fn a_plugin_is_a_local_program_started_by_its_name() {
     );
     assert_eq!(
         error(&plugin("plugin = \"./a.mjs\"\nruntime = \"node\"\n")),
-        "5:10: runtime is for a rutis plugin"
+        "5:10: runtime goes only with `rutis = \"yobuild:…\"` (a plugin of your own is `plugin = \"./file\"`, started by its file's name)"
     );
     // Its name is unique among plugins, as any.
     assert!(error(&format!(
@@ -1301,9 +1308,9 @@ fn a_plugin_is_a_local_program_started_by_its_name() {
 }
 
 #[test]
-fn grants_are_read_for_a_rutis_plugin_and_refused_where_they_do_not_hold() {
+fn grants_are_read_for_a_plugin_and_refused_where_they_do_not_hold() {
     let rutis = |grants: &str| {
-        format!("{MINIMAL}[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\ngrants = {{ {grants} }}\n")
+        format!("{MINIMAL}[[plugin]]\nplugin = \"./p.ts\"\ngrants = {{ {grants} }}\n")
     };
     let m = read(&rutis(
         "workspace = true, trust = true, model = \"info\", wake = true",
@@ -1315,21 +1322,18 @@ fn grants_are_read_for_a_rutis_plugin_and_refused_where_they_do_not_hold() {
     // Off unless granted; `false` is off.
     let m = read(&rutis("workspace = false")).unwrap();
     assert!(m.plugins[0].grants.is_empty());
-    let m = read(&format!(
-        "{MINIMAL}[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\n"
-    ))
-    .unwrap();
+    let m = read(&format!("{MINIMAL}[[plugin]]\nplugin = \"./p.ts\"\n")).unwrap();
     assert_eq!(m.plugins[0].grants, Grants::default());
     // Each refusal at its place.
     assert_eq!(
         error(&rutis("exec = \"gate\"")),
-        "7:19: exec is for a pi extension (`pi.exec`)"
+        "6:19: exec is for a pi extension (`pi.exec`)"
     );
     // `observe` is no grant (design §12: dropped).
     assert!(error(&rutis("observe = true")).contains("unknown field `observe`"));
     assert_eq!(
         error(&rutis("model = \"call\"")),
-        "7:20: model \"call\": \"info\" (the model's provider, id and limits; model calls are not granted yet)"
+        "6:20: model \"call\": \"info\" (the model's provider, id and limits; model calls are not granted yet)"
     );
     assert!(error(&rutis("disk = true")).contains("unknown field `disk`"));
 }
@@ -1443,7 +1447,7 @@ fn a_dsh_plugin_takes_workspace_and_wake_the_same_on_every_dsh_plugin() {
     );
     // A rutis plugin between them is its own.
     let m = read(&format!(
-        "{MINIMAL}{}[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\n{}",
+        "{MINIMAL}{}[[plugin]]\nplugin = \"./p.ts\"\n{}",
         dsh("workspace = true"),
         dsh("workspace = true").replace("d.ts", "e.ts")
     ))
@@ -1619,10 +1623,10 @@ fn env_names_variables_the_same_on_every_plugin_of_a_runtime() {
         )),
         "9:10: every DSH plugin shares the DSH host: give each the same grants (`a` has workspace, env, `b` env)"
     );
-    // rutis: by package, which `plan` sees (`run/plugins.rs`); read here.
+    // A plugin process has its own environment: read as it is.
     let m = read(&format!(
-        "{MINIMAL}{}runtime = \"node\"\n",
-        plugin("rutis", "p.ts", "env = [\"API_KEY\"]")
+        "{MINIMAL}{}",
+        plugin("plugin", "p.ts", "env = [\"API_KEY\"]")
     ))
     .unwrap();
     assert_eq!(m.plugins[0].grants.env, ["API_KEY"]);
@@ -1823,11 +1827,11 @@ fn extend_is_refused_out_of_bounds_with_other_kinds_or_with_the_gate_off() {
 fn a_plugin_may_not_allow_the_tools_extend_brings() {
     for name in EXTEND_TOOLS {
         let text = with(&format!(
-            "[[plugin]]\nrutis = \"./p.ts\"\nruntime = \"node\"\nallow = [\"{name}\"]\n"
+            "[[plugin]]\nplugin = \"./p.ts\"\nallow = [\"{name}\"]\n"
         ));
         assert_eq!(
             error(&text),
-            format!("7:10: allow \"{name}\": `[extend]` allows its own; a plugin's tool of that name asks")
+            format!("6:10: allow \"{name}\": `[extend]` allows its own; a plugin's tool of that name asks")
         );
     }
 }

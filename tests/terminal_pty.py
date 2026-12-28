@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""coding_agent's terminal mode on a real (pseudo-)terminal, as a user runs it.
+"""The coding example's terminal mode on a real (pseudo-)terminal, as a user runs it.
 
-The headless `--demo` never touches the keyboard, so it cannot catch a
-terminal UI that the OS stops: since rutis 0.9 runtimes run in process groups
-of their own, and one that reads or sets up the terminal from there is
-stopped (SIGTTIN / SIGTTOU). This drives the real mode: the screen must draw,
-a typed prompt must run, and no process of the agent may be stopped.
+A scripted `--once` run never touches the keyboard, so it cannot catch a
+terminal UI that the OS stops (SIGTTIN / SIGTTOU) for reading or setting up
+the terminal from a process group that is not the terminal's. This drives the
+real mode: the screen must draw, a typed prompt must run, pi's approval
+question must reach the UI and be answered from the keyboard, and no process
+of the agent may be stopped.
 
 Usage (Unix):
-  terminal_pty.py <path to the built coding_agent example>
-  terminal_pty.py <program> <arguments…>   e.g. yobuild run examples/coding.toml
-                                           --scripted examples/scripts/coding.json
-With no arguments after the program, the example's `--no-dsh` is given.
+  terminal_pty.py <yobuild> run examples/coding.toml --scripted examples/scripts/coding.json
 """
 import os
 import pty
@@ -23,7 +21,7 @@ import sys
 import time
 
 exe = sys.argv[1]
-args = sys.argv[2:] or ["--no-dsh"]
+args = sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(exe, [exe, *args])
