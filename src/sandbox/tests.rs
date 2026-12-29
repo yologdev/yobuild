@@ -492,6 +492,27 @@ fn yobuilds_own_folder_in_a_writable_one_is_refused() {
             rules(&p.cwd, &dotted).unwrap_err(),
             refused(&dotted, &may_write)
         );
+        // The writable folder named in another case, where the file
+        // system takes one for the other (macOS): the same folder.
+        let shouted = p.root.join("TMP");
+        if shouted.exists() {
+            let cased = shouted.join("yobuild-home");
+            assert_eq!(
+                rules(&p.cwd, &cased).unwrap_err(),
+                refused(&cased, &may_write)
+            );
+        }
+        // And by the system's second path to the volume (macOS).
+        let data = Path::new("/System/Volumes/Data");
+        if let Ok(rest) = made.strip_prefix("/") {
+            let second = data.join(rest);
+            if second.exists() {
+                assert_eq!(
+                    rules(&p.cwd, &second).unwrap_err(),
+                    refused(&second, &may_write)
+                );
+            }
+        }
         // A link that leads to itself ends, refused or not.
         let around_again = p.home.join("loop");
         std::os::unix::fs::symlink(&around_again, &around_again).unwrap();

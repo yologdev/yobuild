@@ -198,6 +198,23 @@ fn way_to(path: &Path) -> Vec<PathBuf> {
     way
 }
 
+/// What the folder or file at `path` is, whatever it is called: its
+/// device and inode, a link followed. `None` when nothing is there (or
+/// off unix, where the sandbox does not run).
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 impl Rules {
     /// The rules for an agent working in `cwd`, `home` the home folder:
     /// writable `cwd`, the temp folders, `YOAGENT_DSH_HOME` and
@@ -255,8 +272,20 @@ impl Rules {
         // Covering it read-only would not do: a folder above it that
         // plugins may write can be renamed, and another put in its place.
         if let Some(yobuild) = &around.yobuild {
-            let way = way_to(yobuild);
-            let held = |w: &&PathBuf| way.iter().any(|place| place.starts_with(w));
+            // From the working folder when it is not absolute, as the
+            // system would read it.
+            let absolute = std::path::absolute(yobuild).unwrap_or_else(|_| yobuild.clone());
+            let way = way_to(&absolute);
+            // By name for what is not there, and by what the folder is for
+            // what is: a name in another case, or another form of its
+            // letters, or the system's second path to a volume, is the
+            // same folder under a name `starts_with` does not know.
+            let held = |w: &&PathBuf| {
+                let folder = identity(w);
+                way.iter().any(|place| {
+                    place.starts_with(w) || (folder.is_some() && identity(place) == folder)
+                })
+            };
             if let Some(holder) = write.iter().find(held) {
                 let what = match *holder == cwd {
                     true => "the agent's folder".to_owned(),
