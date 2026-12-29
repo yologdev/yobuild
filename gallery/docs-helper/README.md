@@ -137,44 +137,43 @@ Under `--once`, every `load_plugin` call is refused alike ("not under
 
 ## A live run
 
-This run, of 2026-10-30, was of the earlier build; the rebuilt agent has
-only been run scripted. The earlier build looked for `node_modules` too,
-read the versions `resolve-library-id` then listed, asked for the
-versioned id `/expressjs/express/v5.1.0`, and marked what it added from
-memory; the rebuilt one passes `version` and adds nothing from memory.
-
-2026-10-30, `deepseek/deepseek-flash`, on the page, in the sample
+2026-12-29, `deepseek/deepseek-flash`, on the page, in the sample
 project the tests use (`package.json` and `src/app.js`). The task was
 `scripts/demo.task`, and every question was answered by a script over
 the page's WebSocket: Allow, nothing at the variable question, Allow,
 then Allow for each call. It went like this:
 
 1. It read `package.json` and `src/app.js`, and found only the range
-   `^5.1.0`: no lockfile, no `node_modules`.
+   `^5.1.0`: no lockfile.
 2. `find_plugin("context7", kind "remote")` returned Context7 among the
    registry's candidates. It connected to `io.github.upstash/context7`
    with no key, and kept it.
-3. `context7__resolve-library-id` listed Express's ids and versions.
-   Two `context7__query-docs` calls on `/expressjs/express/v5.1.0`
-   returned Express 5's router promise support and its notes on error
-   handlers.
+3. `context7__resolve-library-id` gave `/expressjs/express`. Three
+   `context7__query-docs` calls on it with `version` `^5.1.0` returned
+   passages from Express v5.1.0's `History.md`: its router's support
+   for returned, rejected promises.
 
 It answered that Express 5 passes a rejected promise from an async
-handler to the error middleware by itself, and that the project lacks
-that middleware. It gave a four-argument handler to add after the
-route, and the lines it applies to. Under Left unverified it said which
-parts the docs it got did not state (the four-argument rule, the
-`err.status` field), marked from memory, and that the exact version is
-unknown without a lockfile.
+handler to the error middleware by itself, quoting the passage and its
+address, and that the handler in `src/app.js` needs only an error
+middleware after the route, with one fitted to the file. Under Left
+unverified it said that the four-argument signature and "register
+after routes" were not in the passages it got — standard practice, not
+read from the docs — and that the exact version is unknown without a
+lockfile.
 
-The run cost `$0.0046` (34,167 tokens in, 1,690 out; 8 turns) and ended
+The run cost `$0.0043` (38,593 tokens in, 1,517 out; 9 turns) and ended
 `Completed`. Nothing in the project changed. After Ctrl+C yobuild
 printed the `[[mcp]]` block that would keep Context7 (`url =
 "https://mcp.context7.com/mcp"`, no headers).
 
+The earlier build was run live on 2026-10-30, for `$0.0046` (8
+turns): Context7 then listed versions, and it asked for the versioned
+id `/expressjs/express/v5.1.0`.
+
 ### On Claude
 
-Also of the earlier build. 2026-10-30, the same task, sample and answers with `model =
+Of the earlier build. 2026-10-30, the same task, sample and answers with `model =
 "anthropic/claude-haiku-5-5"` and `ANTHROPIC_API_KEY` (nothing else
 changed), on the page: it looked for a lockfile and `node_modules` (none),
 found and connected Context7 as above, and called

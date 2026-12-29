@@ -132,37 +132,39 @@ Under `--once`, every `load_plugin` call is refused alike ("not under
 
 ## A live run
 
-This run, of 2026-10-27, was of the earlier build; the rebuilt agent has
-only been run scripted. The earlier build's sections were Fix first, Fix
-later, Tools loaded and Not checked.
-
-2026-10-27, `deepseek/deepseek-flash`, on the page, in the project the
+2026-12-29, `deepseek/deepseek-flash`, on the page, in the project the
 tests use (an ESLint config for `.js` only, `src/util.js` and
 `src/math.ts`). The task was "Review this project and tell me what to
 fix, most important first.", and every question was answered Allow by a
 script over the page's WebSocket. It went like this:
 
-1. It read the project, its config and both files, and searched for
-   risky patterns.
+1. It listed the project and read its four files.
 2. `find_plugin("eslint")` returned ESLint's server among its
-   candidates. The MCP registry found none: its ESLint entry is remote
-   only.
-3. It proposed `@eslint/mcp`. Started and kept as `eslint` (0.3.15, the
-   newest a week old), it linted both files with `eslint__lint-files`.
+   candidates.
+3. It proposed `@eslint/mcp`. Started and kept as `eslint` (0.3.17, the
+   newest a week old), it linted both files with one
+   `eslint__lint-files` call, which the owner was asked about.
+4. It searched once more, then reported.
 
-The run cost `$0.0054` (31,327 tokens in, 2,251 out; 8 turns) and
-ended `Completed`. Nothing in the project changed. Its report gave:
-- ESLint's three errors in `src/util.js` (`no-unused-vars` 2:9,
-  `eqeqeq` 3:13, `no-eval` 4:12);
-- the type error in `src/math.ts:5`, found by reading;
-- that ESLint ignored `src/math.ts`, which the config does not cover;
-- why it did not load the other candidates: they were not ESLint's own
-  server.
+The run cost `$0.0047` (24,830 tokens in, 1,918 out; 7 turns) and
+ended `Completed`. Nothing in the project changed. Its report gave
+ESLint's answer in full first, then:
+- Must fix: the type error in `src/math.ts:5`, found by reading, and
+  ESLint's three errors in `src/util.js` (`no-eval` 4:12, `eqeqeq`
+  3:13, `no-unused-vars` 2:9);
+- Worth fixing: that the config does not cover `src/math.ts`, which
+  ESLint ignored, and that `package.json` has no `lint` script;
+- Linters loaded: `@eslint/mcp@0.3.17` as `eslint`, and what it ran on;
+- Left unchecked: type errors (no `tsc`), rules not configured, tests.
 
 After Ctrl+C yobuild printed the `[[mcp]]` block that would keep the
 server.
 
-One search failed on the day: `eval\(` as a pattern (`Search error:
+The earlier build was run live on 2026-10-27, the same way, for
+`$0.0054` (8 turns); its sections were Fix first, Fix later, Tools
+loaded and Not checked.
+
+One search failed on that day: `eval\(` as a pattern (`Search error:
 grep: parentheses not balanced`). Without ripgrep, yoagent's `search`
 then fell back to basic `grep`, which read `\(` as a group; since
 yoagent 0.28.2 it runs `grep -E`, where `eval\(` is the literal. The

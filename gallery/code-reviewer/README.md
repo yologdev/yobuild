@@ -93,21 +93,25 @@ command is refused, and it reports the changes for you to make.
 
 ## A live run
 
-This run, of 2026-10-19, was of the earlier build; the rebuilt agent has
-only been run scripted. The earlier build's sections were Fix first, Fix
-soon, Worth a look, Not checked and Waiting on you, and it reported
-facts after each run.
-
-2026-10-19, `deepseek/deepseek-flash`, `--once`, in a tiny project (an
+2026-12-29, `deepseek/deepseek-flash`, `--once`, in a tiny project (an
 ESLint config for `.js` only; `src/util.js` with an unused variable, `==`
-and `eval`; `src/math.ts` passing a string where a number is due), the
+and `eval`; `src/math.ts` passing a string where a number is due;
+`src/index.ts`), the
 task "Review this project's code quality and tell me what to fix first.":
-16 calls (`read_file`, `list_files`, `search`, `eslint__lint-files`), no
-change to the project, `Cost: $0.0049 (24776 tokens in, 3224 out; 7
-turns)`. It reported ESLint's three errors in `src/util.js`
-(`no-unused-vars` 2:9, `eqeqeq` 3:13, `no-eval` 4:12), the type error in
-`src/math.ts:5` (found by reading), that the config leaves the `.ts`
-files unlinted, and more. `Completed`.
+9 calls (`list_files`, six `read_file`s, one `eslint__lint-files`, one
+`search`), no change to the project, `Cost: $0.0040 (17934 tokens in,
+2270 out; 6 turns)`. It gave ESLint's results in full first — three
+errors in `src/util.js` (`no-unused-vars` 2:9, `eqeqeq` 3:13, `no-eval`
+4:12), both `.ts` files "ignored", which it called not linted, not
+clean — then, under Fix first, the type error in `src/math.ts:5` (found
+by reading, said so), the three errors and the config that leaves the
+`.ts` files unlinted, each with the edit to make. Under Not checked:
+the type checker and tests were not run. It asked nothing.
+`Completed`.
+
+The runs below were of the earlier build, whose sections were Fix
+first, Fix soon, Worth a look, Not checked and Waiting on you. Its
+first, of 2026-10-19, made 16 calls for `$0.0049`.
 
 The first live run showed none of ESLint's findings. yoagent 0.25.7 sent
 the model only the first of a tool result's text blocks, and ESLint's
@@ -116,7 +120,7 @@ sends every block (yologdev/yoagent#347).
 
 ### On Claude
 
-Also of the earlier build. 2026-10-30, the same project and task with `model =
+2026-10-30, the same project and task with `model =
 "anthropic/claude-haiku-5-5"` and `ANTHROPIC_API_KEY` (nothing else
 changed), `--once`: 16 calls (`read_file`, `list_files`, `search`, one
 `eslint__lint-files`, one `ask_owner`: whether `.ts` files should be

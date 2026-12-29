@@ -33,19 +33,19 @@ each was run live for a real task (costs with DeepSeek's `deepseek-flash`):
 - **`notes-keeper`**: answers from your folder of notes, and asks before
   it changes one ($0.0016).
 - **`code-reviewer`**: lints and reads a project and says what to fix
-  first, changing nothing ($0.0049).
+  first, changing nothing ($0.0040).
 - **`spreadsheet-clerk`**: turns a month's CSV into an `.xlsx` with
   totals ($0.0109).
 - **`code-health`**: the type errors a real TypeScript server finds, and
   an outline of the project ($0.0034).
 - **`self-extending-reviewer`**: finds the linter it lacks, asks you,
-  loads it for the session and lints ($0.0054).
+  loads it for the session and lints ($0.0047).
 - **`project-notebook`**: answers about a project and remembers your
   decisions across sessions, in a memory it finds and loads ($0.0045).
 - **`docs-helper`**: answers from a library's docs at your project's
-  version, connecting to them when you allow it ($0.0046).
+  version, connecting to them when you allow it ($0.0043).
 - **`release-notes`**: drafts release notes from the commits since your
-  last version tag, with a small tool of its own ($0.0010).
+  last version tag, with a small tool of its own ($0.0011).
 - **`handoff`**: hand it any task and walk away; it asks only what is
   yours to decide, without waiting, and ends with a report.
 
