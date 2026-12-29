@@ -1281,7 +1281,8 @@ async fn check(
     notes.extend(more);
     // The prices this run is billed at, installed before the model is
     // configured and after everything above could refuse the run: for a
-    // real model (its key is there), the live table over yobuild's own.
+    // real model (its key is there), yobuild's own table beside the live
+    // one (the higher of each rate).
     if provider.is_none() {
         let home = match &options.home {
             Some(home) => Some(home.clone()),

@@ -6131,7 +6131,15 @@ is installed (`run::prepare`, so `check` says it too):
   made first if it is not there (as the DSH runtime would make it), and
   refused inside a hidden folder as a `write` folder is;
 - a hidden path holding the agent's folder or a `write` folder ("[sandbox]
-  hide X: it holds the agent's folder: hide what is inside it instead").
+  hide X: it holds the agent's folder: hide what is inside it instead");
+- yobuild's own folder (`YOBUILD_HOME`, else `~/.yobuild`) in a folder
+  plugins may write, or reached through a link in one ("the sandbox:
+  yobuild's own folder X is in Y, which plugins may write, and it holds
+  the files plugins start from: set YOBUILD_HOME to a folder plugins
+  cannot write (the default is ~/.yobuild)"): the SDK, the adapters and
+  the installed packages later plugins start from are there. Refused,
+  not covered read-only: a folder above it that plugins may write can be
+  renamed and another put in its place.
 
 A `hide` path not there hides nothing and is said (a Warning in `run`, a
 note in `check`): "[sandbox] hide X: not there, so nothing is hidden for

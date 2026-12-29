@@ -310,6 +310,14 @@ mod tests {
             })
             .collect();
         assert_eq!(tiers, [(100_000, 5.5, 9.0), (200_000, 6.0, 9.0)]);
+        // A band's cache rates too, each as billed: left out, they bill
+        // at that band's input rate in the table that has the band.
+        let cached: Vec<(f64, f64)> = banded
+            .context_tiers
+            .iter()
+            .map(|t| (t.cache_read_per_million, t.cache_write_per_million))
+            .collect();
+        assert_eq!(cached, [(5.5, 5.5), (6.0, 6.0)]);
         assert_eq!(rates("ours-only"), (3.0, 4.0));
         assert_eq!(rates("theirs-only"), (7.0, 8.0));
         assert_eq!(both.len(), 8);

@@ -467,6 +467,35 @@ fn yobuilds_own_folder_in_a_writable_one_is_refused() {
             rules(&p.cwd, &link_out).unwrap_err(),
             refused(&link_out, &may_write)
         );
+        // Two hops: outside, through a link in the writable folder, and
+        // out again. The middle one can be replaced.
+        let hop = tmp.join("hop");
+        std::os::unix::fs::symlink(&outside, &hop).unwrap();
+        let first = p.home.join("first");
+        std::os::unix::fs::symlink(&hop, &first).unwrap();
+        assert_eq!(
+            rules(&p.cwd, &first).unwrap_err(),
+            refused(&first, &may_write)
+        );
+        // The writable folder reached under another spelling: through a
+        // link to it (as macOS's /tmp is to /private/tmp), and by `..`
+        // after a folder that is not there.
+        let spelled = p.root.join("spelled");
+        std::os::unix::fs::symlink(&tmp, &spelled).unwrap();
+        let through = spelled.join("link");
+        assert_eq!(
+            rules(&p.cwd, &through).unwrap_err(),
+            refused(&through, &may_write)
+        );
+        let dotted = p.home.join("missing/../../tmp/zz/y");
+        assert_eq!(
+            rules(&p.cwd, &dotted).unwrap_err(),
+            refused(&dotted, &may_write)
+        );
+        // A link that leads to itself ends, refused or not.
+        let around_again = p.home.join("loop");
+        std::os::unix::fs::symlink(&around_again, &around_again).unwrap();
+        assert!(rules(&p.cwd, &around_again).is_ok());
     }
 
     // Outside every writable folder — the usual place, there or not, and

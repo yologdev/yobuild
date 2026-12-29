@@ -151,24 +151,51 @@ struct Around {
     yobuild: Option<PathBuf>,
 }
 
-/// `path` with the part of it that is there made canonical (links
-/// followed), the rest kept as written: where a folder not made yet will
-/// be.
-fn settled(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut at = path;
-    loop {
-        if let Ok(real) = std::fs::canonicalize(at) {
-            return rest.iter().rev().fold(real, |p, part| p.join(part));
-        }
-        match (at.parent(), at.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                at = parent;
+/// Every place the way to `path` (absolute) goes through, as the system
+/// walks it: each folder and each link on it, a link followed by hand to
+/// where it leads (so a link in the middle of a chain is seen too), what
+/// is not there kept as written, `..` taken off what came before. Whoever
+/// can write one of these places can change where `path` leads.
+fn way_to(path: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    /// More links than any real path has: a loop ends here.
+    const LINKS: usize = 64;
+    let mut todo: Vec<std::ffi::OsString> = Vec::new();
+    let push = |todo: &mut Vec<std::ffi::OsString>, path: &Path| {
+        // In reverse: the next component is the last.
+        for part in path.components().rev() {
+            match part {
+                Component::Normal(name) => todo.push(name.to_owned()),
+                Component::ParentDir => todo.push("..".into()),
+                Component::RootDir => todo.push("/".into()),
+                Component::CurDir | Component::Prefix(_) => {}
             }
-            _ => return path.to_path_buf(),
+        }
+    };
+    push(&mut todo, path);
+    let mut at = PathBuf::from("/");
+    let mut way = Vec::new();
+    let mut links = 0;
+    while let Some(part) = todo.pop() {
+        if part == "/" {
+            at = PathBuf::from("/");
+            continue;
+        }
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        way.push(next.clone());
+        match std::fs::read_link(&next) {
+            Ok(target) if links < LINKS => {
+                links += 1;
+                push(&mut todo, &target);
+            }
+            _ => at = next,
         }
     }
+    way
 }
 
 impl Rules {
@@ -223,12 +250,13 @@ impl Rules {
         write.dedup();
         // yobuild's home holds the files plugins start from (the SDK, the
         // adapters, installed packages), the saved sessions and the price
-        // cache: nothing writable may hold it, by the path as written
-        // (a link in a writable folder can be replaced) or where it leads.
+        // cache: nothing writable may hold it, nor any link on the way to
+        // it (a link in a writable folder can be replaced).
         // Covering it read-only would not do: a folder above it that
         // plugins may write can be renamed, and another put in its place.
         if let Some(yobuild) = &around.yobuild {
-            let held = |w: &&PathBuf| yobuild.starts_with(w) || settled(yobuild).starts_with(w);
+            let way = way_to(yobuild);
+            let held = |w: &&PathBuf| way.iter().any(|place| place.starts_with(w));
             if let Some(holder) = write.iter().find(held) {
                 let what = match *holder == cwd {
                     true => "the agent's folder".to_owned(),

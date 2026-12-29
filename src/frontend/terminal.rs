@@ -151,6 +151,14 @@ impl Terminal {
             let Some((keyboard, settings)) = &self.keyboard else {
                 return;
             };
+            // A program ended before it took the keyboard (a Ctrl+C as it
+            // started) turned no mode on: nothing to undo, and undoing
+            // would take the shell's own keyboard flags off.
+            let taken = libc::ICANON | libc::ECHO;
+            if keyboard.settings().map(|now| now.c_lflag & taken) == Some(settings.c_lflag & taken)
+            {
+                return;
+            }
             // SAFETY: plain calls on descriptors open here, with the
             // settings `tcgetattr` filled. SIGTTOU is blocked meanwhile:
             // from a background process group `tcsetattr` would stop
