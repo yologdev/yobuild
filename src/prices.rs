@@ -7,7 +7,7 @@
 //! at most once a day — and prices the run with, beside yobuild's own: a
 //! model only the live table lists is billed at its rate there; one both
 //! list at the higher of the two tables' rates, rate by rate and band by
-//! band ([`higher`]). yobuild's own are checked by hand and set high on
+//! band (`higher`). yobuild's own are checked by hand and set high on
 //! purpose where a flat rate cannot say the bill (a peak rate, a price
 //! after an introductory one, a long-context band), and the live table
 //! knows when a vendor raised a price since: by either table's rates, a
