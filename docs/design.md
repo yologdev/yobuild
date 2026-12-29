@@ -1912,7 +1912,7 @@ reply files (`demo`, `notag`, `offhead`, `refusals`). It went into the
 gallery as built.
 
 **The test.** It makes a copy with `yobuild new --from release-notes`.
-The `npm ci --ignore-scripts` line it prints is checked, and then run.
+The `npm ci --ignore-scripts` line it printed was checked, and then run.
 Each run's folder is a git repository with fixed dates, in the state its
 reply file is for. The `Sample` hook makes it, then checks that its refs,
 HEAD, status and every file under `.git` (size and modification time)

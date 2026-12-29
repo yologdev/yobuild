@@ -1,5 +1,38 @@
 [
-  { "tools": [{ "name": "release_commits", "arguments": {},
-      "expect": ["the commits after v0.2.0, the last version tag", "Commits in the range: 3.", "Version tags not in HEAD's history, not counted as the last version: v0.3.0.", "Tags that are not version tags (vX.Y.Z), left out: 1.0.", "feat: add shout command"] }] },
-  { "text": "## Range covered\nFrom v0.2.0, the last version tag in this branch's history, to HEAD: 3 commits. Two tags were left out: `v0.3.0` is a version tag but not in this branch's history (it sits on another line of work), so it does not count as the last version; `1.0` is not a version tag (vX.Y.Z). If v0.3.0 was meant to be released from this branch, the range is wrong: tell me which tag to start from. Nothing was cut.\n\n## Release notes draft\n### Features\n- New `shout` command: prints what you type after it in capital letters.\n\n### Fixes\n- `greet` now says \"Hello!\", with a capital letter and punctuation.\n\n### Other changes\n- The README now lists the commands (greet, shout).\n\n## Grouping unsure\n- 07c38ac \"docs: describe the CLI\": put under Other changes; documentation only." }
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {},
+        "expect": [
+          "Range covered: v0.2.0..HEAD",
+          "3 of 3 commits in the range are listed",
+          "Version tags NOT in HEAD's history, not used: v0.3.0 (on another line of work)",
+          "Tags left out because they are not vX.Y.Z",
+          "1.0",
+          "docs: describe the CLI",
+          "feat: add shout command",
+          "fix: greet says Hello with punctuation"
+        ]
+      }
+    ]
+  },
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {
+          "since": "v0.3.0"
+        },
+        "expect": [
+          "the tag v0.3.0 is not in HEAD's history",
+          "on another line of work",
+          "version tags in HEAD's history: v0.2.0, v0.1.0"
+        ]
+      }
+    ]
+  },
+  {
+    "text": "## Range covered\nv0.2.0..HEAD: the 3 commits after v0.2.0 up to 07c38ac68c, all listed. v0.2.0 is the highest version tag in the checked-out history. Two tags were not used: `v0.3.0` names a commit on another line of work, not in this history (starting from it was refused), and `1.0`, on the latest commit, is not written as vX.Y.Z. If either is the real last release, tell me which tag to start from.\n\n## Release notes draft\n**Features**\n- New `shout` command: prints what you type in capital letters.\n\n**Fixes**\n- `greet` now says \"Hello!\", with a capital and punctuation.\n\n**Other changes**\n- The README now describes the commands.\n\n## Grouping unsure\n- 07c38ac68c \"docs: describe the CLI\": put under Other changes; it changes only the README."
+  }
 ]

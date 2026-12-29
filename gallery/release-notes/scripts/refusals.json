@@ -1,11 +1,66 @@
 [
-  { "tools": [{ "name": "release_commits", "arguments": { "since": "--output=/tmp/x" },
-      "expect": "release_commits: not a version tag (vX.Y.Z): \"--output=/tmp/x\"" }] },
-  { "tools": [{ "name": "release_commits", "arguments": { "since": "v0.1.0", "until": "HEAD" },
-      "expect": "release_commits: unknown argument \"until\": release_commits takes only `since`" }] },
-  { "tools": [{ "name": "release_commits", "arguments": { "since": "v9.9.9" },
-      "expect": ["release_commits: there is no tag v9.9.9 in this repository.", "Version tags in HEAD's history: v0.1.0, v0.2.0"] }] },
-  { "tools": [{ "name": "release_commits", "arguments": { "since": "v0.1.0" },
-      "expect": ["Range: the commits after v0.1.0 (the tag asked for) up to HEAD.", "Commits in the range: 4.", "feat: add greet", "docs: describe the CLI"] }] },
-  { "text": "## Range covered\nFrom v0.1.0 to HEAD: 4 commits. You asked for v9.9.9 first: there is no such tag in this repository (its version tags are v0.1.0 and v0.2.0), so, as you said, the draft starts from v0.1.0. Note that it therefore covers what v0.2.0 already released as well. Nothing was cut.\n\n## Release notes draft\n### Features\n- New `greet` command.\n- New `shout` command: prints what you type after it in capital letters.\n\n### Fixes\n- `greet` now says \"Hello!\", with a capital letter and punctuation.\n\n### Other changes\n- The README now lists the commands (greet, shout).\n\n## Grouping unsure\n- 07c38ac \"docs: describe the CLI\": put under Other changes; documentation only." }
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {
+          "since": "--output=/tmp/x"
+        },
+        "expect": [
+          "`since` is not a version tag",
+          "--output=/tmp/x",
+          "Nothing was run"
+        ]
+      }
+    ]
+  },
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {
+          "since": "v0.1.0",
+          "until": "v0.2.0"
+        },
+        "expect": "unknown argument: until"
+      }
+    ]
+  },
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {
+          "since": "v9.9.9"
+        },
+        "expect": [
+          "there is no tag v9.9.9 here",
+          "version tags in HEAD's history: v0.2.0, v0.1.0"
+        ]
+      }
+    ]
+  },
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {
+          "since": "v0.1.0"
+        },
+        "expect": [
+          "Range covered: v0.1.0..HEAD",
+          "the tag v0.1.0, which you named",
+          "4 of 4 commits in the range are listed",
+          "docs: describe the CLI",
+          "feat: add shout command",
+          "fix: greet says Hello with punctuation",
+          "feat: add greet",
+          "A greet.js"
+        ]
+      }
+    ]
+  },
+  {
+    "text": "## Range covered\nv0.1.0..HEAD: the 4 commits after v0.1.0 up to 07c38ac68c, all listed. There is no tag v9.9.9 here (the version tags are v0.2.0 and v0.1.0), so I started from v0.1.0 as you said. Note that v0.2.0 lies inside this range.\n\n## Release notes draft\n**Features**\n- New `greet` command.\n- New `shout` command: prints what you type in capital letters.\n\n**Fixes**\n- `greet` now says \"Hello!\", with a capital and punctuation.\n\n**Other changes**\n- The README now describes the commands.\n\n## Grouping unsure\nNone."
+  }
 ]

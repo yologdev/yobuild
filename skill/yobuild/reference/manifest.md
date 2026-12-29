@@ -512,10 +512,12 @@ yo's words (`device.location`), checked for their shape only.
 - **What to tell the person of a read-only agent**: the gate may still
   ask Allow/Block for a writer or `bash` the agent does not have (it
   judges a call before the tool is looked up); Block is the answer, and
-  either answer changes nothing. Which calls ask: `bash`, and
-  `write_file` over a file that is there. One the gate would let run —
+  either answer changes nothing. Which calls ask: a `bash` command the
+  gate would ask about (`rm -rf src`), and `write_file` over a file
+  that is there. One the gate would let run — `bash` with `ls`,
   `edit_file` on a file in the project, `write_file` of a new one — is
-  not asked and fails as `Tool edit_file not found`. Under `--once` the
+  not asked and fails as `Tool edit_file not found` (`Tool bash not
+  found`). Under `--once` the
   first kind prints `✗ Tool call denied: …`, the second `✗ Tool … not
   found`: neither changes a file.
 - **No local files at all**: not possible — yoagent's tools are always

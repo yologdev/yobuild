@@ -119,7 +119,8 @@ yobuild run path/to/gallery/docs-helper/agent.toml \
   the agent connects to nothing else in its place.
 
 Each reply file was written for the sample project: a `package.json`
-with `"express": "^5.1.0"` and `src/app.js`, an async route whose
+on one line without spaces, holding `"express":"^5.1.0"` as written
+here (the reply files expect exactly that), and `src/app.js`, an async route whose
 helper, `findOrder`, throws. Its last answer is written
 in advance, so it shows how a run ends, not what the docs said.
 

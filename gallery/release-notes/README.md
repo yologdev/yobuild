@@ -22,7 +22,10 @@ whole of its custom code.
 
 It was built again on 2026-12-28, after yobuild moved to running each
 plugin as a process: the plugin is now written with yobuild's plugin
-SDK from the start.
+SDK from the start. A review of that build's tool found states of a
+repository it told wrongly (a broken tag, a broken HEAD, a shallow
+clone, a message cut inside an emoji); the skill was corrected and the
+agent built once more on 2026-12-29. That build is the one here.
 
 ## What it is made of
 
@@ -35,9 +38,14 @@ SDK from the start.
   and changed files.
   - **What it says, not just what it found:** a tag that does not exist,
     or is not in HEAD's history, is an error. It lists the tags it left
-    out (`1.0`, `beta`, a tag on another branch). It warns on a shallow
-    clone. It says when it cut the list: 300 commits, 20 files a commit,
-    2,000 characters of a commit's message, 50 KB in all.
+    out and why (`1.0`, `beta`, a tag on another line of work, one that
+    cannot be read, one written with leading zeros). In a shallow clone
+    it says so, in its refusals too, and that the oldest commit's files
+    are not known. What git warns of is passed on. A broken repository
+    is not told as an empty one. It says when it cut the list, as so
+    many of so many commits: 300 commits, 20 files a commit, 2,000
+    characters of a commit's message (cut on whole characters), 50 KB
+    in all.
   - **How it runs git:** with fixed arguments and only commands that read.
     It uses no lock file, and the repository's own config is kept from
     running programs (hooks, fsmonitor, external diffs) or changing
@@ -96,15 +104,16 @@ little:
 - `notag.json`: no version tag yet (only `beta`). The notes cover every
   commit, as a first release.
 - `offhead.json`: a `1.0` tag and a `v0.3.0` outside HEAD's history,
-  each left out and said. The notes start from `v0.2.0`.
+  each left out and said; asked to start from `v0.3.0`, the tool
+  refuses. The notes start from `v0.2.0`.
 - `refusals.json`: a `since` of `--output=/tmp/x` and an unknown argument
   (`until`) are refused, and so is a tag that does not exist (`v9.9.9`);
   then `v0.1.0` works.
 
 ## A live run
 
-This run, of 2026-10-30, was of the earlier build; the rebuilt agent has
-only been run scripted. The earlier build's draft gave each entry its
+This run, of 2026-10-30, was of an earlier build (the third); the
+rebuilt agent has only been run scripted. The earlier build's draft gave each entry its
 hash; the rebuilt one's prompt keeps hashes out of the draft. The
 sample's files changed a little too, and so its hashes
 (`scripts/demo.json` names the docs commit `07c38ac`).
@@ -129,5 +138,5 @@ was `scripts/demo.task`:
 `Completed`. Every file under `.git` was as before, compared by size and
 modification time.
 
-An earlier build, whose tool had none of the checks above, drafted the
+The first build, whose tool had none of the checks above, drafted the
 same notes for $0.0013.

@@ -1,9 +1,36 @@
 [
-  { "tools": [{ "name": "release_commits", "arguments": {},
-      "expect": ["the commits after v0.2.0, the last version tag", "Commits in the range: 3.", "docs: describe the CLI", "feat: add shout command", "fix: greet says Hello with punctuation", "files: shout.js"] }] },
-  { "tools": [
-      { "name": "read_file", "arguments": { "path": "shout.js" }, "expect": "toUpperCase" },
-      { "name": "read_file", "arguments": { "path": "README.md" }, "expect": "Commands: greet, shout." }
-  ] },
-  { "text": "## Range covered\nFrom v0.2.0, the last version tag in this branch's history, to HEAD: 3 commits. No tags were left out, and nothing was cut.\n\n## Release notes draft\n### Features\n- New `shout` command: prints what you type after it in capital letters.\n\n### Fixes\n- `greet` now says \"Hello!\", with a capital letter and punctuation.\n\n### Other changes\n- The README now lists the commands (greet, shout).\n\n## Grouping unsure\n- 07c38ac \"docs: describe the CLI\": put under Other changes; it changes only the README, which users read but which is neither a feature nor a fix." }
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {},
+        "expect": [
+          "Range covered: v0.2.0..HEAD",
+          "the highest version tag by number in HEAD's history",
+          "3 of 3 commits in the range are listed",
+          "Version tags in HEAD's history, highest first: v0.2.0, v0.1.0.",
+          "docs: describe the CLI",
+          "M README.md",
+          "feat: add shout command",
+          "A shout.js",
+          "fix: greet says Hello with punctuation",
+          "M greet.js"
+        ]
+      }
+    ]
+  },
+  {
+    "tools": [
+      {
+        "name": "read_file",
+        "arguments": {
+          "path": "shout.js"
+        },
+        "expect": "toUpperCase"
+      }
+    ]
+  },
+  {
+    "text": "## Range covered\nv0.2.0..HEAD: the 3 commits after v0.2.0, the highest version tag in the checked-out history, up to 07c38ac68c. All 3 were listed; nothing was cut or left out.\n\n## Release notes draft\n**Features**\n- New `shout` command: prints what you type in capital letters.\n\n**Fixes**\n- `greet` now says \"Hello!\", with a capital and punctuation.\n\n**Other changes**\n- The README now describes the commands.\n\n## Grouping unsure\n- 07c38ac68c \"docs: describe the CLI\": put under Other changes; it could be left out, as it changes only the README."
+  }
 ]

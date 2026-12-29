@@ -164,5 +164,6 @@ server.
 
 One search failed on the day: `eval\(` as a pattern (`Search error:
 grep: parentheses not balanced`). Without ripgrep, yoagent's `search`
-falls back to `grep`, which reads `\(` as a group. The agent searched
-`eval` instead.
+then fell back to basic `grep`, which read `\(` as a group; since
+yoagent 0.28.2 it runs `grep -E`, where `eval\(` is the literal. The
+agent searched `eval` instead.
