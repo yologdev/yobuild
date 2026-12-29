@@ -116,31 +116,25 @@ little:
 
 ## A live run
 
-This run, of 2026-10-30, was of an earlier build (the third); the
-rebuilt agent has only been run scripted. The earlier build's draft gave each entry its
-hash; the rebuilt one's prompt keeps hashes out of the draft. The
-sample's files changed a little too, and so its hashes
-(`scripts/demo.json` names the docs commit `07c38ac`).
-
-2026-10-30, `deepseek/deepseek-flash`, `--once`, in the sample repository
-the tests make, from a copy made with `yobuild new --from release-notes`
-(then still a rutis plugin, its package installed). The task
-was `scripts/demo.task`:
-- **Calls:** one `release_commits` and two `read_file`s. Plugin time was
-  471 ms; its runtime took 63 MB.
-- **Cost:** `Cost: $0.0010 (5214 tokens in, 337 out; 3 turns)`.
+2026-12-29, `deepseek/deepseek-flash`, `--once`, in the sample repository
+the tests make, with the agent as it is here. The task was
+`scripts/demo.task`:
+- **Calls:** one `release_commits` and three `read_file`s. Plugin time
+  was 542 ms.
+- **Cost:** `Cost: $0.0011 (5915 tokens in, 359 out; 3 turns)`.
+- **Range covered:** from `v0.2.0`, the highest version tag in HEAD's
+  history, to HEAD; 3 of 3 commits listed; nothing cut, left out or
+  warned of.
 - **The draft:**
-  - Features: the `shout` helper and the README's usage instructions;
+  - Features: the `shout` command;
   - Fixes: the greeting's punctuation;
-  - Other changes: none.
+  - Other changes: the README now describes the commands.
 
-  Each entry is in plain words, with its hash.
-- **Grouping unsure:** `5daf951` "docs: describe the CLI". It put it under
-  Features, since users get instructions they did not have, but says it
-  could be Other changes.
+  Each entry is in plain words, without its hash.
+- **Grouping unsure:** none.
 
-`Completed`. Every file under `.git` was as before, compared by size and
-modification time.
+`Completed`; nothing in the repository changed.
 
-The first build, whose tool had none of the checks above, drafted the
-same notes for $0.0013.
+An earlier build (the third, then a rutis plugin) was run live on
+2026-10-30, for `$0.0010`: its draft gave each entry its hash, and it
+put the docs commit under Features, saying it was unsure.
