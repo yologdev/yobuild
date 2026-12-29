@@ -715,7 +715,7 @@ pub async fn check(options: CheckOptions) -> Result<Report, BoxError> {
     let manifest = manifest.with_builtins(&layout.frontend)?;
     // What `run` reads before anything starts, the key and budgets aside.
     Prompt::read(&manifest)?;
-    let sandbox = super::sandbox_of(&manifest, &cwd).await?;
+    let sandbox = super::sandbox_of(&manifest, &cwd, home.as_deref()).await?;
     let Prepared {
         installed,
         plan,

@@ -289,7 +289,9 @@ pub async fn run(options: Options) -> Result<Ended, BoxError> {
         ..options
     };
     // The sandbox first, raced against Ctrl+C: its trial may take a while.
-    let sandbox = stops.until(sandbox_of(&options.manifest, &cwd)).await?;
+    let sandbox = stops
+        .until(sandbox_of(&options.manifest, &cwd, options.home.as_deref()))
+        .await?;
     let checked = stops.until(check(&options, &cwd, sandbox)).await?;
     // Where the session saves, and the one it resumes (design §15).
     let opened = crate::sessions::open(
@@ -1170,14 +1172,23 @@ struct Checked {
 
 /// The sandbox `[sandbox]` asks for (design §17), made and tried before
 /// anything is installed or started; `None` without the table.
+///
+/// `home`: yobuild's home as the caller named it, else the usual one
+/// (none found: nothing of it to keep from the plugins).
 pub(crate) async fn sandbox_of(
     manifest: &Manifest,
     cwd: &Path,
+    home: Option<&Path>,
 ) -> Result<Option<Arc<crate::sandbox::Sandbox>>, BoxError> {
-    Ok(match &manifest.sandbox {
-        Some(settings) => Some(Arc::new(crate::sandbox::Sandbox::new(settings, cwd).await?)),
-        None => None,
-    })
+    let Some(settings) = &manifest.sandbox else {
+        return Ok(None);
+    };
+    let home = match home {
+        Some(home) => Some(home.to_path_buf()),
+        None => install::home().ok(),
+    };
+    let sandbox = crate::sandbox::Sandbox::new(settings, cwd, home.as_deref()).await?;
+    Ok(Some(Arc::new(sandbox)))
 }
 
 /// What `yobuild serve` refuses before anything starts (design §18).
@@ -1270,7 +1281,8 @@ async fn check(
     notes.extend(more);
     // The prices this run is billed at, installed before the model is
     // configured and after everything above could refuse the run: for a
-    // real model (its key is there), the live table over yobuild's own.
+    // real model (its key is there), yobuild's own table beside the live
+    // one (the higher of each rate).
     if provider.is_none() {
         let home = match &options.home {
             Some(home) => Some(home.clone()),

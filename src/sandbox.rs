@@ -147,6 +147,72 @@ struct Around {
     dsh_home: Option<PathBuf>,
     /// `XDG_RUNTIME_DIR`, on Linux.
     runtime: Option<PathBuf>,
+    /// yobuild's home, there or not: no writable folder may hold it.
+    yobuild: Option<PathBuf>,
+}
+
+/// Every place the way to `path` (absolute) goes through, as the system
+/// walks it: each folder and each link on it, a link followed by hand to
+/// where it leads (so a link in the middle of a chain is seen too), what
+/// is not there kept as written, `..` taken off what came before. Whoever
+/// can write one of these places can change where `path` leads.
+fn way_to(path: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    /// More links than any real path has: a loop ends here.
+    const LINKS: usize = 64;
+    let mut todo: Vec<std::ffi::OsString> = Vec::new();
+    let push = |todo: &mut Vec<std::ffi::OsString>, path: &Path| {
+        // In reverse: the next component is the last.
+        for part in path.components().rev() {
+            match part {
+                Component::Normal(name) => todo.push(name.to_owned()),
+                Component::ParentDir => todo.push("..".into()),
+                Component::RootDir => todo.push("/".into()),
+                Component::CurDir | Component::Prefix(_) => {}
+            }
+        }
+    };
+    push(&mut todo, path);
+    let mut at = PathBuf::from("/");
+    let mut way = Vec::new();
+    let mut links = 0;
+    while let Some(part) = todo.pop() {
+        if part == "/" {
+            at = PathBuf::from("/");
+            continue;
+        }
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        way.push(next.clone());
+        match std::fs::read_link(&next) {
+            Ok(target) if links < LINKS => {
+                links += 1;
+                push(&mut todo, &target);
+            }
+            _ => at = next,
+        }
+    }
+    way
+}
+
+/// What the folder or file at `path` is, whatever it is called: its
+/// device and inode, a link followed. `None` when nothing is there (or
+/// off unix, where the sandbox does not run).
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 impl Rules {
@@ -199,6 +265,38 @@ impl Rules {
         // Each once; one inside another is kept, so each is said.
         write.sort();
         write.dedup();
+        // yobuild's home holds the files plugins start from (the SDK, the
+        // adapters, installed packages), the saved sessions and the price
+        // cache: nothing writable may hold it, nor any link on the way to
+        // it (a link in a writable folder can be replaced).
+        // Covering it read-only would not do: a folder above it that
+        // plugins may write can be renamed, and another put in its place.
+        if let Some(yobuild) = &around.yobuild {
+            // From the working folder when it is not absolute, as the
+            // system would read it.
+            let absolute = std::path::absolute(yobuild).unwrap_or_else(|_| yobuild.clone());
+            let way = way_to(&absolute);
+            // By name for what is not there, and by what the folder is for
+            // what is: a name in another case, or another form of its
+            // letters, or the system's second path to a volume, is the
+            // same folder under a name `starts_with` does not know.
+            let held = |w: &&PathBuf| {
+                let folder = identity(w);
+                way.iter().any(|place| {
+                    place.starts_with(w) || (folder.is_some() && identity(place) == folder)
+                })
+            };
+            if let Some(holder) = write.iter().find(held) {
+                let what = match *holder == cwd {
+                    true => "the agent's folder".to_owned(),
+                    false => format!("{}, which plugins may write", holder.display()),
+                };
+                return Err(format!(
+                    "the sandbox: yobuild's own folder {} is in {what}, and it holds the files plugins start from: set YOBUILD_HOME to a folder plugins cannot write (the default is ~/.yobuild)",
+                    yobuild.display()
+                ));
+            }
+        }
         let mut hide: Vec<Hidden> = Vec::new();
         let mut notes = Vec::new();
         let defaults = HIDDEN.iter().map(|rest| (home.join(rest), false));
@@ -315,7 +413,14 @@ impl Sandbox {
     /// system's tool found and tried (a shell that does nothing, started
     /// through it, waited for without blocking: a Ctrl+C meanwhile is
     /// heard), or why not — said before anything starts.
-    pub async fn new(settings: &manifest::Sandbox, cwd: &Path) -> Result<Sandbox, String> {
+    ///
+    /// `yobuild`: yobuild's home (absolute), which no writable folder may
+    /// hold.
+    pub async fn new(
+        settings: &manifest::Sandbox,
+        cwd: &Path,
+        yobuild: Option<&Path>,
+    ) -> Result<Sandbox, String> {
         let tool = Tool::here()?;
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
@@ -333,6 +438,7 @@ impl Sandbox {
         let around = Around {
             temp: temp_folders(),
             dsh_home,
+            yobuild: yobuild.map(Path::to_path_buf),
             runtime: match tool {
                 Tool::Bwrap(_) => std::env::var_os("XDG_RUNTIME_DIR")
                     .filter(|r| !r.is_empty())

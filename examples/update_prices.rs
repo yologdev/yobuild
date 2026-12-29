@@ -13,7 +13,7 @@
 use yoagent::provider::{ModelConfig, PriceSource, PriceTable};
 
 const FILE: &str = "src/prices.json";
-const COMMENT: &str = "yobuild's own model prices, USD per million tokens, keyed by provider then model id: the table a manifest's budget is checked against when it is read (offline), and what a run is priced with for a model the live table (models.dev, fetched by `yobuild run`) does not list or when that cannot be fetched. Each entry was checked against its 'source' on its 'verified' date; `cargo run --example update_prices` adds the models yoagent gained presets for, from models.dev. A cache rate of 0 (or omitted) bills at the band's input rate.";
+const COMMENT: &str = "yobuild's own model prices, USD per million tokens, keyed by provider then model id: the table a manifest's budget is checked against when it is read (offline), and what a run is priced with, each rate raised to the live table's (models.dev, fetched by `yobuild run`) where that is higher. Each entry was checked against its 'source' on its 'verified' date; `cargo run --example update_prices` adds the models yoagent gained presets for, from models.dev. A cache rate of 0 (or omitted) bills at the band's input rate.";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

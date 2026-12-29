@@ -126,9 +126,27 @@ its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
   Meta's), which a manifest's `budget_usd` is checked against, offline.
   `yobuild run` with a real model also fetches the live table from
   models.dev (through a cache under `~/.yobuild/cache`, at most once a
-  day) and bills a model at its rate there when it lists it. When that
+  day). A model only that table lists is billed at its rate there; one
+  both list at the higher of the two tables' rates, rate by rate and
+  band by band. yobuild's rates are checked by hand and set high on
+  purpose where one flat rate cannot say the bill (DeepSeek's peak
+  rate, a price after an introductory one), and the live table knows
+  when a vendor raised a price since: by either table, a budget stops a
+  run early, never late. When the live table
   cannot be fetched, the run says so and is priced from yobuild's own
   table. Your own `YOAGENT_PRICES` file still wins over both.
+- **The sandbox refuses a yobuild home plugins could write.** With
+  `[sandbox]` and yobuild's home (`YOBUILD_HOME`, else `~/.yobuild`) in
+  a folder plugins may write — a temp folder, the agent's folder, a
+  `write` entry — a confined plugin could rewrite the files later
+  plugins start from. Such a run is now refused before anything starts
+  ("the sandbox: yobuild's own folder … is in …: set YOBUILD_HOME to a
+  folder plugins cannot write"). The default home is not affected.
+- **The terminal is put back when the terminal UI is killed.** A UI
+  ended by a signal it cannot answer (`kill -9`, a crash) left the
+  keyboard raw; yobuild now restores the keyboard's settings (stdin's,
+  or `/dev/tty`'s when stdin is no terminal) and turns the UI's modes
+  off.
 - **Models:** Claude Fable 5.2 and Gemini 4 Carbon, Neon and Hydrogen
   have presets (their real limits) and a price. `anthropic/claude-opus-4-5`,
   `-4-6` and `-4-7` are priced too, and get their real limits from

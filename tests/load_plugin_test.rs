@@ -176,11 +176,12 @@ struct Seen {
 
 impl Page {
     async fn open(dir: &Path, port: u16) -> Page {
-        Page::open_in(dir, &dir.join("home"), port).await
+        let home = dir.join("home");
+        Page::open_in(dir, &home, &home.join(".yobuild"), port).await
     }
 
-    /// `yobuild run` in `dir`, its home `home`.
-    async fn open_in(dir: &Path, home: &Path, port: u16) -> Page {
+    /// `yobuild run` in `dir`, its home `home`, yobuild's own `yobuild`.
+    async fn open_in(dir: &Path, home: &Path, yobuild: &Path, port: u16) -> Page {
         let mut command = Command::new(env!("CARGO_BIN_EXE_yobuild"));
         for key in yobuild::manifest::KEY_VARIABLES {
             command.env_remove(key);
@@ -192,7 +193,7 @@ impl Page {
             .current_dir(dir)
             .env_remove("RUST_LOG")
             .env("HOME", home)
-            .env("YOBUILD_HOME", home.join(".yobuild"))
+            .env("YOBUILD_HOME", yobuild)
             .env("YOBUILD_MCP_REGISTRY", format!("http://127.0.0.1:{port}"))
             // The checkout's adapters: the cache's would be installed from
             // the stub registry, which has none of their packages.
@@ -529,7 +530,11 @@ async fn a_loaded_server_runs_in_the_sandbox() {
     for file in ["agent.toml", "script.json"] {
         std::fs::rename(dir.path().join(file), work.join(file)).unwrap();
     }
-    let mut page = Page::open_in(&work, &home, port).await;
+    // Nor may a folder plugins write (the temp folder, here) hold
+    // yobuild's own.
+    let own = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let own = std::fs::canonicalize(own.path()).unwrap().join("yobuild");
+    let mut page = Page::open_in(&work, &home, &own, port).await;
     let asked = "Run `talk__echo`, a tool the agent loaded this session?";
     let seen = page
         .drive(
@@ -559,8 +564,8 @@ async fn a_loaded_server_runs_in_the_sandbox() {
     // The pid the server left is its namespace's under bubblewrap
     // (`--unshare-pid`: 2, another process here): the server is looked for
     // by its program's path instead, which only it (and bubblewrap, around
-    // it) has on its command line, from this test's own home.
-    let program = home.join(".yobuild").display().to_string();
+    // it) has on its command line, from this test's own yobuild folder.
+    let program = own.display().to_string();
     let running = || {
         let found = Command::new("pgrep")
             .args(["-f", &program])

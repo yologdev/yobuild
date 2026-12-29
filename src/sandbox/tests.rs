@@ -403,3 +403,129 @@ async fn a_confined_shell_writes_only_where_the_rules_say_and_reaches_nothing_hi
         );
     }
 }
+
+#[test]
+fn yobuilds_own_folder_in_a_writable_one_is_refused() {
+    let p = places();
+    let tmp = p.root.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let around = |yobuild: &Path| Around {
+        temp: vec![tmp.clone()],
+        yobuild: Some(yobuild.to_path_buf()),
+        ..Around::default()
+    };
+    let rules =
+        |cwd: &Path, yobuild: &Path| Rules::of(&settings(&[], &[]), cwd, &p.home, &around(yobuild));
+    let refused = |yobuild: &Path, holder: &str| {
+        format!(
+            "the sandbox: yobuild's own folder {} is in {holder}, and it holds the files plugins start from: set YOBUILD_HOME to a folder plugins cannot write (the default is ~/.yobuild)",
+            yobuild.display()
+        )
+    };
+    let may_write = format!("{}, which plugins may write", tmp.display());
+
+    // In a temp folder, there or not yet, at any depth: a folder above it
+    // could be renamed and another put in its place.
+    let made = tmp.join("yobuild-home");
+    std::fs::create_dir_all(&made).unwrap();
+    assert_eq!(
+        rules(&p.cwd, &made).unwrap_err(),
+        refused(&made, &may_write)
+    );
+    let later = tmp.join("x/not/made/yet");
+    assert_eq!(
+        rules(&p.cwd, &later).unwrap_err(),
+        refused(&later, &may_write)
+    );
+
+    // In the agent's folder, or the agent's folder itself.
+    let inside = p.cwd.join(".yobuild");
+    assert_eq!(
+        rules(&p.cwd, &inside).unwrap_err(),
+        refused(&inside, "the agent's folder")
+    );
+    assert_eq!(
+        rules(&p.cwd, &p.cwd).unwrap_err(),
+        refused(&p.cwd, "the agent's folder")
+    );
+
+    // A link: one in a writable folder that leads outside (the link can
+    // be replaced), and one outside that leads into a writable folder.
+    let outside = p.home.join(".yobuild");
+    std::fs::create_dir_all(&outside).unwrap();
+    #[cfg(unix)]
+    {
+        let link_in = tmp.join("link");
+        std::os::unix::fs::symlink(&outside, &link_in).unwrap();
+        assert_eq!(
+            rules(&p.cwd, &link_in).unwrap_err(),
+            refused(&link_in, &may_write)
+        );
+        let link_out = p.home.join("link");
+        std::os::unix::fs::symlink(&made, &link_out).unwrap();
+        assert_eq!(
+            rules(&p.cwd, &link_out).unwrap_err(),
+            refused(&link_out, &may_write)
+        );
+        // Two hops: outside, through a link in the writable folder, and
+        // out again. The middle one can be replaced.
+        let hop = tmp.join("hop");
+        std::os::unix::fs::symlink(&outside, &hop).unwrap();
+        let first = p.home.join("first");
+        std::os::unix::fs::symlink(&hop, &first).unwrap();
+        assert_eq!(
+            rules(&p.cwd, &first).unwrap_err(),
+            refused(&first, &may_write)
+        );
+        // The writable folder reached under another spelling: through a
+        // link to it (as macOS's /tmp is to /private/tmp), and by `..`
+        // after a folder that is not there.
+        let spelled = p.root.join("spelled");
+        std::os::unix::fs::symlink(&tmp, &spelled).unwrap();
+        let through = spelled.join("link");
+        assert_eq!(
+            rules(&p.cwd, &through).unwrap_err(),
+            refused(&through, &may_write)
+        );
+        let dotted = p.home.join("missing/../../tmp/zz/y");
+        assert_eq!(
+            rules(&p.cwd, &dotted).unwrap_err(),
+            refused(&dotted, &may_write)
+        );
+        // The writable folder named in another case, where the file
+        // system takes one for the other (macOS): the same folder.
+        let shouted = p.root.join("TMP");
+        if shouted.exists() {
+            let cased = shouted.join("yobuild-home");
+            assert_eq!(
+                rules(&p.cwd, &cased).unwrap_err(),
+                refused(&cased, &may_write)
+            );
+        }
+        // And by the system's second path to the volume (macOS).
+        let data = Path::new("/System/Volumes/Data");
+        if let Ok(rest) = made.strip_prefix("/") {
+            let second = data.join(rest);
+            if second.exists() {
+                assert_eq!(
+                    rules(&p.cwd, &second).unwrap_err(),
+                    refused(&second, &may_write)
+                );
+            }
+        }
+        // A link that leads to itself ends, refused or not.
+        let around_again = p.home.join("loop");
+        std::os::unix::fs::symlink(&around_again, &around_again).unwrap();
+        assert!(rules(&p.cwd, &around_again).is_ok());
+    }
+
+    // Outside every writable folder — the usual place, there or not, and
+    // an agent working inside it — nothing is refused and nothing made.
+    assert!(rules(&p.cwd, &outside).is_ok());
+    let unmade = p.home.join("not-made");
+    assert!(rules(&p.cwd, &unmade).is_ok());
+    assert!(!unmade.exists());
+    let agent = outside.join("agents/a");
+    std::fs::create_dir_all(&agent).unwrap();
+    assert!(rules(&agent, &outside).is_ok());
+}
