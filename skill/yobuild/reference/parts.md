@@ -132,6 +132,11 @@ definePlugin({
   "off"`): it then has the owner's time (5 minutes) to answer, which a
   hook calling `approval.ask` needs — another plugin's hook has 30 s,
   so ask the owner from a tool, or be the policy.
+- **A tool's time**: a call to a plugin's tool has 300 s; past that the
+  call fails and the run goes on. Give each program the tool runs a
+  limit of its own, well under it (`execFile`'s `timeout`), count them
+  together when it runs several, and say which one ran out: yobuild's
+  limit says only that the tool did not answer.
 - **What it asks of yobuild**: `(await ctx.host.call("workspace.cwd")).value`
   inside a hook or a tool — the host functions `manifest.md` lists under
   `grants`. `ctx.host.functions` names those it was granted.
@@ -213,7 +218,12 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     stderr and goes on: `for-each-ref` says `warning: ignoring broken
     ref refs/tags/v1.2.0` and leaves that tag out of its list. Keep
     stderr on success too, and when it is not empty put its lines in
-    the result ("git warned: …"), or refuse. Not every broken ref
+    the result ("git warned: …"), or refuse. Refuse when the warning
+    is about the very thing the call asked for (the tag named, HEAD);
+    else answer, with the warning and what in the answer it may make
+    wrong ("the last version may not be the highest"). A state you
+    checked and found as it is ("no commit yet") is an answer, not an
+    error: an error is for what could not be told. Not every broken ref
     warns: a tag naming an object that is missing is listed without a
     word (see "Refs outside HEAD").
   - **The cause you name:** say only what you checked. Name git only
@@ -340,6 +350,11 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     file), make a copy of the sample (`cp -R`), change the copy into that
     state, and write a reply file of its own for it. A reply file's
     `expect`s hold for its own sample only.
+  - For output of a program your tool could not read (a garbled
+    record, a field missing), a sample will not do: the real program
+    does not write it. In your stand-in, put a wrapper of that name
+    first on `PATH` that changes the real one's output, and check the
+    tool says what it could not read.
   - **A reply file for refusals:** calls meant to fail, such as a bad
     argument (`--output=/tmp/x` where a name goes) or a name that does
     not exist — for a tool that reads git, a tag that is there but

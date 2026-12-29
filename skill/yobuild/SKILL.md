@@ -28,6 +28,11 @@ Two commands help before writing anything:
   run: start from the one nearest the request and change it. A gallery
   agent's copy brings its `README.md`, which describes that agent:
   rewrite it for the new one, or delete it.
+  When the list names the very agent asked for, ask which is meant.
+  To have it: the copy is the answer, say so and stop there. To have
+  it built (anew, or again after yobuild or a part changed): start
+  from the starter and do not read the built-in one, since a copy
+  shows nothing about what the skill gets built.
   `yobuild new <folder>` alone writes a starter whose every other key is
   shown commented.
 
