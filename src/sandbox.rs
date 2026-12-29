@@ -147,6 +147,28 @@ struct Around {
     dsh_home: Option<PathBuf>,
     /// `XDG_RUNTIME_DIR`, on Linux.
     runtime: Option<PathBuf>,
+    /// yobuild's home, there or not: no writable folder may hold it.
+    yobuild: Option<PathBuf>,
+}
+
+/// `path` with the part of it that is there made canonical (links
+/// followed), the rest kept as written: where a folder not made yet will
+/// be.
+fn settled(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return rest.iter().rev().fold(real, |p, part| p.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 impl Rules {
@@ -199,6 +221,25 @@ impl Rules {
         // Each once; one inside another is kept, so each is said.
         write.sort();
         write.dedup();
+        // yobuild's home holds the files plugins start from (the SDK, the
+        // adapters, installed packages), the saved sessions and the price
+        // cache: nothing writable may hold it, by the path as written
+        // (a link in a writable folder can be replaced) or where it leads.
+        // Covering it read-only would not do: a folder above it that
+        // plugins may write can be renamed, and another put in its place.
+        if let Some(yobuild) = &around.yobuild {
+            let held = |w: &&PathBuf| yobuild.starts_with(w) || settled(yobuild).starts_with(w);
+            if let Some(holder) = write.iter().find(held) {
+                let what = match *holder == cwd {
+                    true => "the agent's folder".to_owned(),
+                    false => format!("{}, which plugins may write", holder.display()),
+                };
+                return Err(format!(
+                    "the sandbox: yobuild's own folder {} is in {what}, and it holds the files plugins start from: set YOBUILD_HOME to a folder plugins cannot write (the default is ~/.yobuild)",
+                    yobuild.display()
+                ));
+            }
+        }
         let mut hide: Vec<Hidden> = Vec::new();
         let mut notes = Vec::new();
         let defaults = HIDDEN.iter().map(|rest| (home.join(rest), false));
@@ -315,7 +356,14 @@ impl Sandbox {
     /// system's tool found and tried (a shell that does nothing, started
     /// through it, waited for without blocking: a Ctrl+C meanwhile is
     /// heard), or why not — said before anything starts.
-    pub async fn new(settings: &manifest::Sandbox, cwd: &Path) -> Result<Sandbox, String> {
+    ///
+    /// `yobuild`: yobuild's home (absolute), which no writable folder may
+    /// hold.
+    pub async fn new(
+        settings: &manifest::Sandbox,
+        cwd: &Path,
+        yobuild: Option<&Path>,
+    ) -> Result<Sandbox, String> {
         let tool = Tool::here()?;
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
@@ -333,6 +381,7 @@ impl Sandbox {
         let around = Around {
             temp: temp_folders(),
             dsh_home,
+            yobuild: yobuild.map(Path::to_path_buf),
             runtime: match tool {
                 Tool::Bwrap(_) => std::env::var_os("XDG_RUNTIME_DIR")
                     .filter(|r| !r.is_empty())

@@ -403,3 +403,79 @@ async fn a_confined_shell_writes_only_where_the_rules_say_and_reaches_nothing_hi
         );
     }
 }
+
+#[test]
+fn yobuilds_own_folder_in_a_writable_one_is_refused() {
+    let p = places();
+    let tmp = p.root.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let around = |yobuild: &Path| Around {
+        temp: vec![tmp.clone()],
+        yobuild: Some(yobuild.to_path_buf()),
+        ..Around::default()
+    };
+    let rules =
+        |cwd: &Path, yobuild: &Path| Rules::of(&settings(&[], &[]), cwd, &p.home, &around(yobuild));
+    let refused = |yobuild: &Path, holder: &str| {
+        format!(
+            "the sandbox: yobuild's own folder {} is in {holder}, and it holds the files plugins start from: set YOBUILD_HOME to a folder plugins cannot write (the default is ~/.yobuild)",
+            yobuild.display()
+        )
+    };
+    let may_write = format!("{}, which plugins may write", tmp.display());
+
+    // In a temp folder, there or not yet, at any depth: a folder above it
+    // could be renamed and another put in its place.
+    let made = tmp.join("yobuild-home");
+    std::fs::create_dir_all(&made).unwrap();
+    assert_eq!(
+        rules(&p.cwd, &made).unwrap_err(),
+        refused(&made, &may_write)
+    );
+    let later = tmp.join("x/not/made/yet");
+    assert_eq!(
+        rules(&p.cwd, &later).unwrap_err(),
+        refused(&later, &may_write)
+    );
+
+    // In the agent's folder, or the agent's folder itself.
+    let inside = p.cwd.join(".yobuild");
+    assert_eq!(
+        rules(&p.cwd, &inside).unwrap_err(),
+        refused(&inside, "the agent's folder")
+    );
+    assert_eq!(
+        rules(&p.cwd, &p.cwd).unwrap_err(),
+        refused(&p.cwd, "the agent's folder")
+    );
+
+    // A link: one in a writable folder that leads outside (the link can
+    // be replaced), and one outside that leads into a writable folder.
+    let outside = p.home.join(".yobuild");
+    std::fs::create_dir_all(&outside).unwrap();
+    #[cfg(unix)]
+    {
+        let link_in = tmp.join("link");
+        std::os::unix::fs::symlink(&outside, &link_in).unwrap();
+        assert_eq!(
+            rules(&p.cwd, &link_in).unwrap_err(),
+            refused(&link_in, &may_write)
+        );
+        let link_out = p.home.join("link");
+        std::os::unix::fs::symlink(&made, &link_out).unwrap();
+        assert_eq!(
+            rules(&p.cwd, &link_out).unwrap_err(),
+            refused(&link_out, &may_write)
+        );
+    }
+
+    // Outside every writable folder — the usual place, there or not, and
+    // an agent working inside it — nothing is refused and nothing made.
+    assert!(rules(&p.cwd, &outside).is_ok());
+    let unmade = p.home.join("not-made");
+    assert!(rules(&p.cwd, &unmade).is_ok());
+    assert!(!unmade.exists());
+    let agent = outside.join("agents/a");
+    std::fs::create_dir_all(&agent).unwrap();
+    assert!(rules(&agent, &outside).is_ok());
+}

@@ -57,13 +57,134 @@ pub struct TerminalUi {
 
 /// The program's process: told to leave (SIGTERM: it restores the terminal
 /// first) when dropped while it runs — never killed outright, which would
-/// leave the terminal raw.
-struct Child(tokio::process::Child);
+/// leave the terminal raw. When a signal ended it all the same (one it
+/// cannot answer: SIGKILL, a crash), yobuild puts the terminal back as it
+/// was ([`Terminal`]).
+struct Child(tokio::process::Child, Terminal);
+
+/// The terminal as it was before the program started, to put back when
+/// the program was ended by a signal and so never did it itself.
+struct Terminal {
+    /// The keyboard and its settings: stdin when it is a terminal, else
+    /// `/dev/tty`, which the program reads then. None for a headless run,
+    /// which takes no keyboard.
+    #[cfg(unix)]
+    keyboard: Option<(Keyboard, libc::termios)>,
+    /// Put back already: once is enough.
+    restored: bool,
+}
+
+/// Where the program reads the keyboard.
+#[cfg(unix)]
+enum Keyboard {
+    Stdin,
+    Tty(std::fs::File),
+}
+
+#[cfg(unix)]
+impl Keyboard {
+    fn fd(&self) -> libc::c_int {
+        use std::os::fd::AsRawFd;
+        match self {
+            Keyboard::Stdin => libc::STDIN_FILENO,
+            Keyboard::Tty(tty) => tty.as_raw_fd(),
+        }
+    }
+
+    /// Its settings now, if it is a terminal.
+    fn settings(&self) -> Option<libc::termios> {
+        // SAFETY: `termios` is plain data, read only when `tcgetattr`
+        // filled it (it returned 0), on a descriptor open here.
+        let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+        match unsafe { libc::tcgetattr(self.fd(), &mut settings) } {
+            0 => Some(settings),
+            _ => None,
+        }
+    }
+}
+
+/// What undoes the modes the program turns on in a terminal (pi-tui's:
+/// bracketed paste, the kitty keyboard flags it pushed, modifyOtherKeys,
+/// the hidden cursor), then a new line: its last one was cut short.
+#[cfg(unix)]
+const MODES_OFF: &[u8] = b"\x1b[?2004l\x1b[<u\x1b[>4;0m\x1b[?25h\r\n";
+
+impl Terminal {
+    /// The terminal's settings now, before the program changes them;
+    /// nothing for a `headless` run.
+    fn now(headless: bool) -> Terminal {
+        #[cfg(not(unix))]
+        let _ = headless;
+        Terminal {
+            #[cfg(unix)]
+            keyboard: match headless {
+                true => None,
+                false => Keyboard::Stdin
+                    .settings()
+                    .map(|s| (Keyboard::Stdin, s))
+                    .or_else(|| {
+                        let tty = std::fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open("/dev/tty")
+                            .ok()?;
+                        let keyboard = Keyboard::Tty(tty);
+                        let settings = keyboard.settings()?;
+                        Some((keyboard, settings))
+                    }),
+            },
+            restored: false,
+        }
+    }
+
+    /// Put the terminal back if a signal ended the program: an exit of
+    /// its own (any code) restored it first, and undoing its modes twice
+    /// would take the shell's own keyboard flags off.
+    fn after(&mut self, status: &std::process::ExitStatus) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if status.signal().is_none() || self.restored {
+                return;
+            }
+            self.restored = true;
+            let Some((keyboard, settings)) = &self.keyboard else {
+                return;
+            };
+            // SAFETY: plain calls on descriptors open here, with the
+            // settings `tcgetattr` filled. SIGTTOU is blocked meanwhile:
+            // from a background process group `tcsetattr` would stop
+            // this process with it, and blocked it goes through.
+            unsafe {
+                let mut block: libc::sigset_t = std::mem::zeroed();
+                let mut before: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut block);
+                libc::sigaddset(&mut block, libc::SIGTTOU);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &block, &mut before);
+                libc::tcsetattr(keyboard.fd(), libc::TCSANOW, settings);
+                if libc::isatty(libc::STDOUT_FILENO) == 1 {
+                    use std::io::Write;
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(MODES_OFF);
+                    let _ = out.flush();
+                }
+                libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut());
+            }
+            tracing::warn!("the terminal UI was ended by a signal ({status}): terminal restored");
+        }
+        #[cfg(not(unix))]
+        let _ = (status, &mut self.restored);
+    }
+}
 
 impl Drop for Child {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            self.leave();
+        match self.0.try_wait() {
+            Ok(None) => self.leave(),
+            // Ended by a signal with nobody looking yet (a start cut
+            // short): the terminal is put back here.
+            Ok(Some(status)) => self.1.after(&status),
+            Err(_) => {}
         }
     }
 }
@@ -84,12 +205,26 @@ impl Child {
     /// Ask it to leave, and kill it if it has not within [`LEAVE_TIME`].
     async fn end(&mut self) {
         self.leave();
-        if tokio::time::timeout(LEAVE_TIME, self.0.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.0.kill().await;
+        let status = match tokio::time::timeout(LEAVE_TIME, self.0.wait()).await {
+            Ok(status) => status,
+            Err(_) => {
+                let _ = self.0.kill().await;
+                self.0.wait().await
+            }
+        };
+        if let Ok(status) = status {
+            self.1.after(&status);
         }
+    }
+
+    /// Its exit status if it has ended, the terminal put back when a
+    /// signal ended it.
+    fn exited(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let status = self.0.try_wait()?;
+        if let Some(status) = &status {
+            self.1.after(status);
+        }
+        Ok(status)
     }
 }
 
@@ -147,10 +282,12 @@ impl TerminalUi {
             }
         }
         let before = session.frontends();
+        let terminal = Terminal::now(demo.is_some());
         let mut child = Child(
             command
                 .spawn()
                 .map_err(|e| format!("the terminal UI could not be started: {e}"))?,
+            terminal,
         );
         // The closure that held the pipe's reading end here went with the
         // command's use; what is written is the program's alone.
@@ -168,7 +305,7 @@ impl TerminalUi {
             if session.frontends() > before {
                 break;
             }
-            if let Some(status) = child.0.try_wait()? {
+            if let Some(status) = child.exited()? {
                 return Err(format!("the terminal UI did not start: it ended ({status})").into());
             }
             if started.elapsed() > START_TIME {
@@ -189,7 +326,7 @@ impl TerminalUi {
 
     /// How it ended, if it has: its exit status in words.
     pub fn ended(&mut self) -> Option<String> {
-        match self.child.0.try_wait() {
+        match self.child.exited() {
             Ok(None) => None,
             Ok(Some(status)) => Some(format!("it ended ({status})")),
             Err(e) => Some(format!("it cannot be looked at: {e}")),
@@ -199,15 +336,16 @@ impl TerminalUi {
     /// Wait for it to leave — the session ended, which it was told — and
     /// end it if it does not: the terminal is the caller's again after.
     pub async fn stop(mut self) {
-        if tokio::time::timeout(STOP_TIME, self.child.0.wait())
-            .await
-            .is_err()
-        {
-            tracing::warn!(
-                "the terminal UI did not leave within {} s: told to",
-                STOP_TIME.as_secs()
-            );
-            self.child.end().await;
+        match tokio::time::timeout(STOP_TIME, self.child.0.wait()).await {
+            Ok(Ok(status)) => self.child.1.after(&status),
+            Ok(Err(_)) => {}
+            Err(_) => {
+                tracing::warn!(
+                    "the terminal UI did not leave within {} s: told to",
+                    STOP_TIME.as_secs()
+                );
+                self.child.end().await;
+            }
         }
     }
 }

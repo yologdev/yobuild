@@ -16,6 +16,7 @@ import os
 import pty
 import select
 import signal
+import termios
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,13 @@ class Screen:
                 except OSError:
                     self.closed = True
         return needle in self.text
+
+
+def cooked(fd):
+    """Whether the terminal echoes and reads by the line, as a shell
+    leaves it."""
+    lflag = termios.tcgetattr(fd)[3]
+    return bool(lflag & termios.ECHO) and bool(lflag & termios.ICANON)
 
 
 def exit_code(pid, screen, seconds):
@@ -160,6 +168,12 @@ else:
     node = [p for p, cmd in tree(pid) if "node" in cmd and "server.sh" not in cmd]
     if not node:
         failures.append("no Node runtime found under yobuild")
+    # The UI has the keyboard raw; killed outright it cannot put it back,
+    # so yobuild does: the settings as they were, and the UI's modes off.
+    raw = not cooked(fd)
+    if not raw:
+        failures.append("the terminal UI did not take the keyboard raw")
+    drawn = len(screen.text)
     for p in node:
         os.kill(p, signal.SIGKILL)
     code = exit_code(pid, screen, 30)
@@ -167,6 +181,10 @@ else:
         failures.append(f"a dead terminal UI left yobuild with exit {code}, not 1")
     elif b"the terminal UI stopped" not in screen.text:
         failures.append("yobuild did not say the terminal UI stopped")
+    if raw and not cooked(fd):
+        failures.append("the terminal was left raw after the terminal UI was killed")
+    if b"\x1b[?2004l\x1b[<u\x1b[>4;0m\x1b[?25h" not in screen.text[drawn:]:
+        failures.append("the terminal UI's modes were not turned off after it was killed")
     server_gone(servers, "the UI dying")
 kill_all(pid)
 

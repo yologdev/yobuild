@@ -232,9 +232,13 @@ Rules:
 - **A budget needs a price.** `budget_usd` (dollars per run, more than
   zero) and `session_budget_usd` (across the session's runs) use
   yoagent's `Budget::for_model` with yobuild's own price table
-  (`src/prices.json`; yoagent bundles none since 0.28), under the live one
+  (`src/prices.json`; yoagent bundles none since 0.28), beside the live one
   (models.dev) that `yobuild run` fetches for a real model, through a
-  cache, at most once a day; reading the manifest looks the price up in
+  cache, at most once a day — a model both list is billed at the higher
+  of the two tables' rates, rate by rate and band by band, since
+  yobuild's own are set high on purpose where a flat rate cannot say the
+  bill and the live one knows a later rise: a budget stops early, never
+  late; reading the manifest looks the price up in
   yobuild's own, with no network and without installing anything. A manifest
   that sets it for an unpriced model is refused:
   `budget_usd set, but acme/m1 has no price`. (DeepSeek is priced since
