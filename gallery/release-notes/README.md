@@ -25,7 +25,11 @@ plugin as a process: the plugin is now written with yobuild's plugin
 SDK from the start. A review of that build's tool found states of a
 repository it told wrongly (a broken tag, a broken HEAD, a shallow
 clone, a message cut inside an emoji); the skill was corrected and the
-agent built once more on 2026-12-29. That build is the one here.
+agent built once more on 2026-12-29. Two more reviews that day found
+a few more (a branch whose ref is broken, a grafts file, a branch name
+that begins another's, a tag named in another case), and each time the
+skill was corrected and the same builder brought the agent in line.
+That build is the one here.
 
 ## What it is made of
 

@@ -223,15 +223,20 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     `ctx.host.functions` does not list it. Node reports a
     working folder that is not there as `spawn git ENOENT`, the words
     for no `git` on `PATH`: look whether the folder is there before
-    you say which.
+    you say which. `spawn git EACCES` is as double: a folder the
+    plugin may not enter gets it too, and `stat` succeeds on such a
+    folder: `fs.access(folder, R_OK | X_OK)` tells them apart.
   - **Exit codes:** read an exit code with the output it comes with.
     `git rev-parse --verify -q HEAD` exiting 1 with nothing on stderr
     means "no commit yet" or a branch whose ref is broken (an empty or
     garbled file under `refs/heads`): git is as silent for both. Say
     "no commit yet" only once `git symbolic-ref -q HEAD` names the
-    branch and `git for-each-ref <that ref>` prints nothing, on stdout
-    and on stderr (a broken one gets `warning: ignoring broken ref`);
-    else refuse: the branch is there and cannot be read. `symbolic-ref`
+    branch and `git for-each-ref --format='%(refname)' <that ref>`
+    does not print that very name, and nothing on stderr (a broken one
+    gets `warning: ignoring broken ref`); else refuse: the branch is
+    there and cannot be read. `for-each-ref` matches by prefix: asked
+    for `refs/heads/main` it lists `refs/heads/main/x`, another branch,
+    so compare the names whole. `symbolic-ref`
     failing is that refusal too (for a garbled ref git says `fatal: No
     such ref: HEAD`); to name the branch then, read the file `git
     rev-parse --git-path HEAD` names (`ref: refs/heads/main`). Ask for `HEAD`
@@ -247,7 +252,9 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     (`error.signal`), or it wrote more than `maxBuffer`.
   - **Size:** cap what a call returns (say 50 KB, and so many files per
     item), and say when it was cut, in one line that stays true when
-    two caps apply ("23 of 320 commits are listed").
+    two caps apply ("23 of 320 commits are listed"). In a list of
+    names you cap ("…, and 8 more"), put first the ones you have
+    something to say about: a note on a name is lost with the name.
   - **Cutting text:** cut on whole characters
     (`Array.from(text).slice(0, n).join("")`), never `text.slice(0,
     n)`: that can cut an emoji in two, and a result holding half of one
@@ -255,7 +262,11 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     waits until its time is up.
   - **Parsing:** check each record has the fields you expect. A commit
     message can hold any byte but NUL, so a separator you chose may
-    appear in it. Count the records you could not read, and say so.
+    appear in it. Count the records you could not read, and say so,
+    with each one's id (a record you cannot read gives none: take the
+    ids from `git rev-list` of the same range and compare), and say of them only what
+    the result shows (not "the commits concerned say …" when no listed
+    commit says it).
     A file's name can hold a newline, and with `-z --name-status` the
     names share one NUL stream with your own fields: read it by
     position, not by what a field looks like (a file may be named like
@@ -273,11 +284,24 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     - `-c column.ui=never` (several names on a line);
     - `-c core.fsmonitor=false`;
     - `--no-replace-objects` (a replace ref shows one commit's message
-      and files under another's id);
+      and files under another's id), and `GIT_GRAFT_FILE=/dev/null`
+      in git's environment: a `.git/info/grafts` file gives a commit
+      other parents, so a range comes out shorter or longer with
+      nothing said, and `--no-replace-objects` does not cover it. With
+      it git prints a hint about grafts on every call: add
+      `-c advice.graftFileDeprecated=false`;
     - `--no-ext-diff --no-textconv` on `log -p` and `diff`;
     - `GIT_NO_LAZY_FETCH=1` in the environment the plugin gives git
       (`execFile`'s `env`: `{ ...process.env, GIT_NO_LAZY_FETCH: '1' }`),
       since a partial clone would fetch;
+    - no `GIT_*` variable of the plugin's own environment (an `env`
+      grant may pass some): `GIT_DIR`, `GIT_WORK_TREE`,
+      `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and `GIT_CONFIG_COUNT`
+      with its keys change what is read, `GIT_TRACE` fills stderr.
+      Leave every name beginning `GIT_` out of the `env` you give git,
+      then add your own. The person's global config is then read
+      whatever `GIT_CONFIG_GLOBAL` said: the `-c` list above has to
+      cover it;
     - and whatever else the commands you run read: these are the usual
       ones, not all.
   - **Shallow clones:** a shallow clone has part of the history and
@@ -292,7 +316,11 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     history. Check it with `git merge-base --is-ancestor <ref> HEAD`
     before reading `<ref>..HEAD`. A tag is "on another line of work"
     only when it names a commit that is there (`git rev-parse --verify
-    -q <tag>^{commit}`); else say the tag cannot be read.
+    -q <tag>^{commit}`); else say the tag cannot be read. Look the
+    name up in the list of tags you read, whole and in its own case,
+    before you ask git about it: where file names ignore case (macOS)
+    git finds the tag `V1.0.0` for `v1.0.0`, and the result would
+    name a tag that is not there.
   - **Names you filter out:** a tag that does not match your pattern
     (`1.2.3`, `v2.0.0-rc.1`) is not "no tag". List those left out.
   - **Listing tags:** `git for-each-ref --format='%(refname:strip=2)%00'

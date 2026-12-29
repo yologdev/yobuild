@@ -9,7 +9,7 @@
 // Never print to standard output here: it is the plugin protocol's.
 import { definePlugin } from "yoagent-plugin";
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { access, constants, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
 const MAX_COMMITS = 300; // commits a call lists
@@ -33,6 +33,8 @@ const GIT = [
   "--no-pager",
   "--no-optional-locks",
   "--no-replace-objects",
+  "-c",
+  "advice.graftFileDeprecated=false",
   "-c", "core.fsmonitor=false",
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.quotePath=false",
@@ -71,9 +73,11 @@ function errorLine(stderr) {
 }
 
 function gitEnvironment() {
-  const env = { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", LANGUAGE: "C" };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_PARAMETERS"]) delete env[name];
-  return env;
+  // None of the plugin's own GIT_* variables (GIT_DIR, GIT_CONFIG_COUNT, GIT_OBJECT_DIRECTORY, GIT_TRACE … would
+  // change what is read or fill stderr), then this tool's own. No grafts file: it gives commits other parents.
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) if (!/^GIT_/i.test(name)) env[name] = value;
+  return { ...env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_GRAFT_FILE: "/dev/null", LC_ALL: "C", LANGUAGE: "C" };
 }
 
 /**
@@ -104,9 +108,9 @@ function git(repo, args) {
           return reject(new Refusal(`${said} wrote more than ${GIT_OUTPUT / 1024 / 1024} MB, more than this tool reads: nothing was listed`));
         }
         if (typeof error.code === "string") {
-          // Node says `spawn git ENOENT` for a working folder that is not there too: look which.
+          // Node says `spawn git ENOENT` / `EACCES` for a working folder that is not there or cannot be entered too: look which.
           return folderProblem(repo.cwd).then((problem) =>
-            reject(new Refusal(problem ?? `git could not be started (${error.code}: ${short(String(error.message), 300)}); the agent's folder is there`)),
+            reject(new Refusal(problem ?? `git could not be started (${error.code}: ${short(String(error.message), 300)}); the agent's folder is there and can be entered`)),
           );
         }
         if (error.signal || error.killed) {
@@ -120,12 +124,18 @@ function git(repo, args) {
   });
 }
 
-/** Why `folder` cannot be worked in, or null when it is a folder that is there. */
+/** Why `folder` cannot be worked in, or null when it is a folder that is there and may be entered and read. */
 async function folderProblem(folder) {
   try {
-    return (await stat(folder)).isDirectory() ? null : `the tool failed: the agent's folder is not a folder (${short(folder, 300)})`;
+    if (!(await stat(folder)).isDirectory()) return `the tool failed: the agent's folder is not a folder (${short(folder, 300)})`;
   } catch (error) {
     return `the tool failed: the agent's folder cannot be looked at (${short(folder, 300)}: ${error?.code ?? short(String(error), 200)})`;
+  }
+  try {
+    await access(folder, constants.R_OK | constants.X_OK);
+    return null;
+  } catch (error) {
+    return `the tool failed: the agent's folder is there, but this tool may not enter or read it (${short(folder, 300)}: ${error?.code ?? short(String(error), 200)}), so git was not asked anything`;
   }
 }
 
@@ -206,12 +216,13 @@ function readCommits(output) {
   let unread = 0;
   for (let i = 0; i < fields.length; i += 5) {
     const [hash, parents, date, author, message] = fields.slice(i, i + 5);
-    const whole = message !== undefined && HASH.test(hash) && DATE.test(date) && parents.split(" ").filter(Boolean).every((parent) => HASH.test(parent));
+    const whole = message !== undefined && HASH.test(hash) && parents.split(" ").filter(Boolean).every((parent) => HASH.test(parent));
     if (!whole) {
       unread += 1;
       continue;
     }
-    commits.push({ hash, parents: parents.split(" ").filter(Boolean), date, author, message });
+    // A commit whose date git cannot read (it prints none) is still a commit: listed, its date said unknown.
+    commits.push({ hash, parents: parents.split(" ").filter(Boolean), date: DATE.test(date) ? date.slice(0, 10) : "date not readable", author, message });
   }
   return { commits, unread };
 }
@@ -251,7 +262,7 @@ function commitBlock(commit, files, cutOff) {
   const lines = [];
   const cut = cutOff.commits.has(commit.hash) || (!cutOff.known && commit.parents.length === 0);
   const kind = commit.parents.length > 1 ? ", a merge" : cut ? ", older history cut off here" : commit.parents.length === 0 ? ", the first commit" : "";
-  lines.push(`commit ${commit.hash.slice(0, 10)} (${commit.date.slice(0, 10)}, ${short(printable(commit.author).replace(/\s+/g, " ")) || "no author name"}${kind})`);
+  lines.push(`commit ${commit.hash.slice(0, 10)} (${commit.date}, ${short(printable(commit.author).replace(/\s+/g, " ")) || "no author name"}${kind})`);
   const message = printable(commit.message).replace(/\s+$/, "");
   const characters = Array.from(message);
   const kept = characters.length > MAX_MESSAGE ? characters.slice(0, MAX_MESSAGE).join("") : message;
@@ -296,10 +307,12 @@ async function releaseCommits(args, ctx) {
       throw new Refusal(`HEAD cannot be read (git rev-parse exited 1 without a word; git symbolic-ref exited ${branch.code}${branch.stderr.trim() ? `: ${errorLine(branch.stderr)}` : ""}). Nothing was listed`);
     }
     const listing = await git(repo, ["for-each-ref", "--format=%(refname)", ref]);
-    if (branch.code === 0 && listing.code === 0 && listing.stdout.trim() === "" && listing.stderr.trim() === "") {
+    // for-each-ref matches by prefix (refs/heads/main lists refs/heads/main/x, another branch): compare whole.
+    const there = listing.stdout.split("\n").includes(ref);
+    if (branch.code === 0 && listing.code === 0 && !there && listing.stderr.trim() === "") {
       return `No commit yet: HEAD names the branch ${short(ref.replace(/^refs\/heads\//, ""))}, which has no commit, so there is nothing to list and no range to cover.`;
     }
-    const said = listing.stderr.trim() ? errorLine(listing.stderr) : listing.code !== 0 ? `git for-each-ref exited ${listing.code}` : listing.stdout.trim() ? "git lists it, yet does not read HEAD" : `git symbolic-ref exited ${branch.code}: ${errorLine(branch.stderr)}`;
+    const said = listing.stderr.trim() ? errorLine(listing.stderr) : listing.code !== 0 ? `git for-each-ref exited ${listing.code}` : there ? "git lists it, yet does not read HEAD" : `git symbolic-ref exited ${branch.code}: ${errorLine(branch.stderr)}`;
     throw new Refusal(`this repository is broken, not empty: HEAD names the branch ${short(ref.replace(/^refs\/heads\//, ""))}, which cannot be read (${said}). Nothing was listed`);
   }
   if (head.code !== 0) throw new Refusal(`git failed while reading HEAD (git rev-parse exited ${head.code}): ${errorLine(head.stderr)}`);
@@ -321,16 +334,23 @@ async function releaseCommits(args, ctx) {
   const merged = new Set(tagNames(await mustGit(repo, ["for-each-ref", "--format=%(refname:strip=2)%00", "--merged", "HEAD", "refs/tags"], "listing the tags in HEAD's history")));
   const versions = all.filter((name) => VERSION.test(name) && merged.has(name)).sort(newestFirst);
   const outside = all.filter((name) => VERSION.test(name) && !merged.has(name)).sort(newestFirst);
-  const leftOut = all.filter((name) => !VERSION.test(name));
+  // Those with a note (leading zeros) first: a note on a name is lost when the list is cut before it.
+  const others = all.filter((name) => !VERSION.test(name));
+  const leftOut = [...others.filter((name) => LEADING_ZEROS.test(name)), ...others.filter((name) => !LEADING_ZEROS.test(name))];
   const reach = shallow ? "the part of HEAD's history this shallow clone has" : "HEAD's history";
   const inHistory = versions.length ? `version tags in ${reach}: ${listed(versions)}` : `there is no version tag (vX.Y.Z) in ${reach}`;
 
   let base = null;
   if (since !== undefined) {
+    // Looked up whole and in its own case first: where file names ignore case git finds V1.0.0 for v1.0.0.
+    if (!all.includes(since)) {
+      const other = all.filter((name) => name.toLowerCase() === since.toLowerCase());
+      const near = other.length ? ` (there is a tag ${listed(other)}, another name: tags tell capitals apart, and this tool starts only from vX.Y.Z)` : "";
+      throw new Refusal(`there is no tag ${since} here${near}; ${inHistory}${repo.shallowSaid}`);
+    }
     const named = await git(repo, ["rev-parse", "--verify", "-q", `refs/tags/${since}^{commit}`]);
     if (named.code === 1 && named.stderr.trim() === "") {
-      if (all.includes(since)) throw new Refusal(`the tag ${since} is there, but it does not name a commit that can be read here; ${inHistory}${repo.shallowSaid}`);
-      throw new Refusal(`there is no tag ${since} here; ${inHistory}${repo.shallowSaid}`);
+      throw new Refusal(`the tag ${since} is there, but it does not name a commit that can be read here; ${inHistory}${repo.shallowSaid}`);
     }
     if (named.code !== 0) throw new Refusal(`git failed while reading the tag ${since} (git rev-parse exited ${named.code}): ${errorLine(named.stderr)}${repo.shallowSaid}`);
     const ancestor = await git(repo, ["merge-base", "--is-ancestor", `refs/tags/${since}`, "HEAD"]);
@@ -360,9 +380,16 @@ async function releaseCommits(args, ctx) {
   if (!/^\d+$/.test(count)) throw new Refusal(`git did not answer a number of commits (it answered ${short(JSON.stringify(count), 100)})`);
   const total = Number(count);
 
+  const ids = (await mustGit(repo, ["rev-list", `--max-count=${MAX_COMMITS}`, range, "--"], "listing the commits' ids")).split("\n").filter(Boolean);
+  if (ids.length !== Math.min(total, MAX_COMMITS) || !ids.every((id) => HASH.test(id))) {
+    throw new Refusal(`git's list of commit ids does not fit its count (${ids.length} ids for ${total} commits, at most ${MAX_COMMITS} asked): nothing was listed`);
+  }
   const logged = await mustGit(repo, ["log", "-z", `--max-count=${MAX_COMMITS}`, "--format=%H%x00%P%x00%aI%x00%an%x00%B", range, "--"], "reading the commits");
-  const { commits, unread } = readCommits(logged);
-  const expected = Math.min(total, MAX_COMMITS);
+  const read = readCommits(logged);
+  const wanted = new Set(ids);
+  const commits = read.commits.filter((commit) => wanted.has(commit.hash));
+  const got = new Set(commits.map((commit) => commit.hash));
+  const unreadIds = ids.filter((id) => !got.has(id)); // in the range, and no record of it could be read
 
   let files = new Map();
   let filesUnread = 0;
@@ -392,7 +419,7 @@ async function releaseCommits(args, ctx) {
   if (leftOut.length) {
     const plain = (name) => name.replace(/\d+/g, (digits) => String(BigInt(digits)));
     const said = leftOut.slice(0, MAX_NAMES).map((name) => {
-      if (!LEADING_ZEROS.test(name)) return short(name);
+      if (!LEADING_ZEROS.test(name)) return short(oneLine(name));
       const twin = all.includes(plain(name)) ? `the same version as the tag ${plain(name)}` : `version ${plain(name)}, which no other tag names`;
       const where = merged.has(name) ? "it is in HEAD's history and may be the newer version: this tool cannot start from it" : "it is not in HEAD's history";
       return `${short(name)} (${twin}, written with leading zeros, so not read as a version; ${where})`;
@@ -404,34 +431,39 @@ async function releaseCommits(args, ctx) {
     notes.push(`This is a SHALLOW clone: it has only part of the history and of the tags. Commits and tags older than where it is cut off are missing here, not absent from the project, so the range above may be incomplete or start at the wrong place${cutOff.known ? "" : "; where it is cut off could not be read, so a commit below may show every file as changed"}.`);
   }
   if (filesWhy) notes.push(`The files of the commits are not known: ${filesWhy}.`);
-  if (filesUnread) notes.push(`${filesUnread} part(s) of git's list of files could not be read: the commits concerned say their files are not known.`);
   const warnings = [...repo.warned];
   for (const line of warnings.slice(0, 10)) notes.push(`git warned: ${line}`);
   if (warnings.length > 10) notes.push(`git warned ${warnings.length - 10} more time(s), not shown.`);
   if (warnings.length) notes.push(`Because git warned, what it skipped (a tag it could not read, say) is not counted above: the last version tag may be another than the one used.`);
 
   // The commits that fit under the size cap, newest first.
-  const fixed = bytes(`${head1.join("\n")}\n${notes.join("\n")}\n`) + 600; // 600: the count line and the last line
+  const fixed = bytes(`${head1.join("\n")}\n${notes.join("\n")}\n`) + 1600; // 1600: the count line, the unread ids, the last lines
   const blocks = [];
   let used = fixed;
+  let filesUnknown = 0; // listed commits that say their files could not be read
   for (const commit of commits) {
     const known = filesWhy ? undefined : files.get(commit.hash); // not in git's list: not known
     const block = commitBlock(commit, known, cutOff);
     if (used + bytes(block) + 1 > MAX_BYTES) break;
     blocks.push(block);
     used += bytes(block) + 1;
+    if (known === undefined && !block.includes("history is cut off at this commit")) filesUnknown += 1;
   }
+  if (filesUnknown && !filesWhy) notes.push(`${filesUnknown} of the commits listed below say "files: not known": git's list of files could not be read for them.`);
 
-  const missing = expected - commits.length;
   let counted = `${blocks.length} of ${total} commits in the range are listed below, newest first`;
   if (total === 0) counted = base ? `0 commits: nothing was committed after ${base} (HEAD is at that tag's commit)` : "0 commits";
   else if (blocks.length < total) {
     const why = [];
-    if (total > MAX_COMMITS) why.push(`at most ${MAX_COMMITS} commits`);
-    if (blocks.length < commits.length) why.push(`at most ${MAX_BYTES / 1000} KB`);
-    if (missing > 0 || unread > 0) why.push(`not the ${Math.max(missing, unread)} commit record(s) it could not read`);
-    const which = missing > 0 || unread > 0 ? "" : ", all older,";
-    counted += `; the other ${total - blocks.length}${which} are NOT listed (a call returns ${why.join(" and ")}): say so, do not describe them`;
+    const beyond = total - ids.length;
+    const unfit = commits.length - blocks.length;
+    if (beyond > 0) why.push(`${beyond} older than the ${MAX_COMMITS} commits a call reads`);
+    if (unfit > 0) why.push(`${unfit} that did not fit in the ${MAX_BYTES / 1000} KB a call returns (the oldest of those read)`);
+    if (unreadIds.length) {
+      const shown = unreadIds.slice(0, 10).map((id) => id.slice(0, 10)).join(", ");
+      why.push(`${unreadIds.length} whose record git printed in a form this tool could not read (${shown}${unreadIds.length > 10 ? `, and ${unreadIds.length - 10} more` : ""})`);
+    }
+    counted += `; the other ${total - blocks.length} are NOT listed: ${why.join("; ")}. Say so, do not describe them`;
   }
   const text = `${head1.join("\n")}\n${counted}.\n${notes.length ? `${notes.join("\n")}\n` : ""}\n${blocks.join("\n")}`;
   return blocks.length < total && total > 0 ? `${text}\n[end: ${blocks.length} of ${total} commits listed]\n` : text;
