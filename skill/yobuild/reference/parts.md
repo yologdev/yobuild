@@ -171,6 +171,8 @@ definePlugin({
     description: "Commits since a tag, newest first",
     parameters: { type: "object", properties: { since: { type: "string" } }, additionalProperties: false },
     async execute(args, ctx) {
+      const unknown = Object.keys(args ?? {}).filter((key) => key !== "since");
+      if (unknown.length) return refused(`unknown argument: ${unknown.join(", ")}`);
       const since = (args ?? {}).since;
       if (since !== undefined && (typeof since !== "string" || !/^v\d+\.\d+\.\d+$/.test(since))) {
         return refused(`not a version tag (vX.Y.Z): ${JSON.stringify(since)}`);
@@ -193,7 +195,9 @@ allow  = ["git_log"]               # it only reads: let it run without asking
 ```
 
 - **Its arguments come from the model.** Check each one's type and shape
-  before you use it. Never pass one to a shell. Give a program fixed
+  before you use it: nothing checks a call against `parameters` before
+  `execute` (`additionalProperties: false` tells the model, it refuses
+  nothing), so refuse a key you do not know yourself. Never pass one to a shell. Give a program fixed
   arguments, with a value never in an option's place: a `since` of
   `--output=/tmp/x` must be refused, not handed to `git`.
 - **It is the person's code.** The gate does not judge what the plugin
@@ -205,14 +209,71 @@ allow  = ["git_log"]               # it only reads: let it run without asking
   - **Errors:** report the error's own line. For git, that is its
     `fatal:` or `error:` line, not its first, which is often a
     `warning:`.
+  - **Warnings:** exit 0 is not "nothing went wrong". git warns on
+    stderr and goes on: `for-each-ref` says `warning: ignoring broken
+    ref refs/tags/v1.2.0` and leaves that tag out of its list. Keep
+    stderr on success too, and when it is not empty put its lines in
+    the result ("git warned: …"), or refuse. Not every broken ref
+    warns: a tag naming an object that is missing is listed without a
+    word (see "Refs outside HEAD").
+  - **The cause you name:** say only what you checked. Name git only
+    for an error from running git; a host call that failed or a
+    mistake in your own code is "the tool failed: …", not "git could
+    not be run". A failed `workspace.cwd` is a missing grant only when
+    `ctx.host.functions` does not list it. Node reports a
+    working folder that is not there as `spawn git ENOENT`, the words
+    for no `git` on `PATH`: look whether the folder is there before
+    you say which. `spawn git EACCES` is as double: a folder the
+    plugin may not enter gets it too, and `stat` succeeds on such a
+    folder: `fs.access(folder, R_OK | X_OK)` tells them apart.
   - **Exit codes:** read an exit code with the output it comes with.
-    `git rev-parse --verify -q HEAD` means "no commit yet" only when it
-    exits 1 with nothing on stderr.
+    `git rev-parse --verify -q HEAD` exiting 1 with nothing on stderr
+    means "no commit yet" or a branch whose ref is broken (an empty or
+    garbled file under `refs/heads`): git is as silent for both. Say
+    "no commit yet" only once `git symbolic-ref -q HEAD` names the
+    branch and `git for-each-ref --format='%(refname)' <that ref>`
+    does not print that very name, and nothing on stderr (a broken one
+    gets `warning: ignoring broken ref`); else refuse: the branch is
+    there and cannot be read. `for-each-ref` matches by prefix: asked
+    for `refs/heads/main` it lists `refs/heads/main/x`, another branch,
+    so compare the names whole. `symbolic-ref`
+    failing is that refusal too (for a garbled ref git says `fatal: No
+    such ref: HEAD`); to name the branch then, read the file `git
+    rev-parse --git-path HEAD` names (`ref: refs/heads/main`). Ask for `HEAD`
+    as written, not `HEAD^{commit}`: that one is as silent when HEAD
+    names an object that is missing. A broken repository must not be
+    told as an empty one.
+    `promisify(execFile)`, as in the example, rejects on any exit but
+    0, which is right there (a throw is a failed call): where an exit
+    code is an answer, call `execFile` with a callback and take
+    `error.code` (a number: the exit code), `stdout` and `stderr` from
+    it. Anything else is one of three, and say which: it did not start
+    (`error.code` a text such as `ENOENT`), it was killed
+    (`error.signal`), or it wrote more than `maxBuffer`.
   - **Size:** cap what a call returns (say 50 KB, and so many files per
-    item), and say when it was cut.
+    item), and say when it was cut, in one line that stays true when
+    two caps apply ("23 of 320 commits are listed"). In a list of
+    names you cap ("…, and 8 more"), put first the ones you have
+    something to say about: a note on a name is lost with the name.
+  - **Cutting text:** cut on whole characters
+    (`Array.from(text).slice(0, n).join("")`), never `text.slice(0,
+    n)`: that can cut an emoji in two, and a result holding half of one
+    is not valid JSON to yobuild — the line is dropped and the call
+    waits until its time is up.
   - **Parsing:** check each record has the fields you expect. A commit
     message can hold any byte but NUL, so a separator you chose may
-    appear in it. Count the records you could not read, and say so.
+    appear in it. Count the records you could not read, and say so,
+    with each one's id (a record you cannot read gives none: take the
+    ids from `git rev-list` of the same range and compare), and say of them only what
+    the result shows (not "the commits concerned say …" when no listed
+    commit says it).
+    A file's name can hold a newline, and with `-z --name-status` the
+    names share one NUL stream with your own fields: read it by
+    position, not by what a field looks like (a file may be named like
+    a hash). Show a name or message holding control characters so that
+    it cannot break a line of the result, and names so that one
+    holding your separator (`a, D b` in a list joined by `, `) is not
+    read as two: one name a line, an odd one as JSON text.
 - **A tool that reads git**, in particular:
   - **Flags:** `--no-pager` and `--no-optional-locks` (git then writes
     no lock file, and no refreshed index). Use no subcommand that writes.
@@ -222,19 +283,56 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     - `-c log.showSignature=false` (gpg);
     - `-c column.ui=never` (several names on a line);
     - `-c core.fsmonitor=false`;
+    - `--no-replace-objects` (a replace ref shows one commit's message
+      and files under another's id), and `GIT_GRAFT_FILE=/dev/null`
+      in git's environment: a `.git/info/grafts` file gives a commit
+      other parents, so a range comes out shorter or longer with
+      nothing said, and `--no-replace-objects` does not cover it. With
+      it git prints a hint about grafts on every call: add
+      `-c advice.graftFileDeprecated=false`;
     - `--no-ext-diff --no-textconv` on `log -p` and `diff`;
     - `GIT_NO_LAZY_FETCH=1` in the environment the plugin gives git
       (`execFile`'s `env`: `{ ...process.env, GIT_NO_LAZY_FETCH: '1' }`),
       since a partial clone would fetch;
+    - no `GIT_*` variable of the plugin's own environment (an `env`
+      grant may pass some): `GIT_DIR`, `GIT_WORK_TREE`,
+      `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and `GIT_CONFIG_COUNT`
+      with its keys change what is read, `GIT_TRACE` fills stderr.
+      Leave every name beginning `GIT_` out of the `env` you give git,
+      then add your own. The person's global config is then read
+      whatever `GIT_CONFIG_GLOBAL` said: the `-c` list above has to
+      cover it;
     - and whatever else the commands you run read: these are the usual
       ones, not all.
   - **Shallow clones:** a shallow clone has part of the history and
-    tags. Check `git rev-parse --is-shallow-repository`, and say so.
+    tags. Check `git rev-parse --is-shallow-repository`, and say so,
+    in every refusal about a tag or a range too: a tag "not in HEAD's
+    history" there is most likely cut off, not on another branch. The
+    oldest commit it has shows every file as changed (git reads a
+    commit whose parents are cut off as a first commit): say its files
+    are not known, and do not call it the first commit. `git rev-parse
+    --git-path shallow` names the file listing the commits at the cut.
   - **Refs outside HEAD:** a ref the model names may not be in HEAD's
     history. Check it with `git merge-base --is-ancestor <ref> HEAD`
-    before reading `<ref>..HEAD`.
+    before reading `<ref>..HEAD`. A tag is "on another line of work"
+    only when it names a commit that is there (`git rev-parse --verify
+    -q <tag>^{commit}`); else say the tag cannot be read. Look the
+    name up in the list of tags you read, whole and in its own case,
+    before you ask git about it: where file names ignore case (macOS)
+    git finds the tag `V1.0.0` for `v1.0.0`, and the result would
+    name a tag that is not there.
   - **Names you filter out:** a tag that does not match your pattern
     (`1.2.3`, `v2.0.0-rc.1`) is not "no tag". List those left out.
+  - **Listing tags:** `git for-each-ref --format='%(refname:strip=2)%00'
+    refs/tags` (with `--merged HEAD`: only those in HEAD's history).
+    Each record ends with the NUL and then a newline: take the newline
+    off before you drop empty names. Say which you mean by "the last
+    version": the highest by number among those in HEAD's history, or
+    the nearest. A pattern that takes leading zeros (`v\d+`) makes
+    `v0.3.0` and `v00.3.0` one version: take `v(0|[1-9]\d*)` for each
+    number, and say of a tag left out for its zeros which version
+    tag it equals and that the tool cannot start from it: it may be
+    the newer one, which the person then has to know.
 - **Trying it:**
   - `check --json` lists its tools and their kinds.
   - A scripted reply file `expect`s its results (`scripted.md`).
@@ -244,7 +342,23 @@ allow  = ["git_log"]               # it only reads: let it run without asking
     `expect`s hold for its own sample only.
   - **A reply file for refusals:** calls meant to fail, such as a bad
     argument (`--output=/tmp/x` where a name goes) or a name that does
-    not exist. It `expect`s each error, to show the refusals hold.
+    not exist — for a tool that reads git, a tag that is there but
+    outside HEAD's history too, in the reply file whose sample has
+    one. It shows the tool, not the prompt: it may call the tool
+    more often than the prompt would have the agent do. It `expect`s
+    each error, to show the refusals hold: an
+    `expect` is checked against an error's text too, and the call still
+    prints `✗ <the tool's error>`.
+  - `--once` shows `✓` or a missed `expect`'s first line, never a whole
+    result. To read one while you write the tool, call its `execute`
+    from a small script of your own that stands in for `yoagent-plugin`
+    (a `definePlugin` that keeps what it is given), outside the agent's
+    folder, and delete it after. Give the plugin's import to the
+    stand-in from that script (`module.registerHooks` with a `resolve`
+    for `yoagent-plugin`). Never make a `node_modules/yoagent-plugin`
+    in or above the plugin's folder: it is taken in place of yobuild's
+    own, and every run then fails with "the plugin did not initialize:
+    the plugin is gone (it exited with exit status: 0)".
 
 
 ## MCP servers (`[[mcp]]`)
@@ -377,7 +491,7 @@ with `url` and, for a credential, `headers` naming its variable, or
 signed in each session once the page or the terminal UI is open.
 
 - Context7 (`io.github.upstash/context7` at
-  `https://mcp.context7.com/mcp`, checked 2026-10-30): up-to-date
+  `https://mcp.context7.com/mcp`, checked 2026-12-28): up-to-date
   documentation for libraries, without a key
   (its `Authorization` header is optional: answer the variable question
   with nothing; with a key, more requests a day). Search it as
@@ -386,18 +500,30 @@ signed in each session once the page or the terminal UI is open.
   need a key) — the prompt names `io.github.upstash/context7` as the one
   to take. Its tools: `resolve-library-id {"libraryName": "<name, as the
   library spells it: Next.js>", "query": "<what the person asks>"}`
-  (both required; its result lists libraries as `Context7-compatible
-  library ID: /org/project`, best match first, each with a line
-  `Versions: v5.1.0, …` — Express is `/expressjs/express`), then
-  `query-docs {"libraryId": "/org/project" or "/org/project/<version>"
-  (the version as that line spells it: `/expressjs/express/v5.1.0`),
-  "query": "<one concept>", "language": "<optional: TypeScript, Python,
-  …>"}` (the docs' text and code snippets; for Express 5's async errors
-  it begins `### Express Router Promise Support`). Call
+  (both required; its result lists libraries, each with a line
+  `Context7-compatible library ID: /org/project` — Express's own
+  repository is `/expressjs/express`, listed beside sites about it such
+  as `/websites/expressjs`, in an order that changes; it lists no
+  versions), then
+  `query-docs {"libraryId": "/org/project", "query": "<one concept>",
+  "version": "<optional: the version the project uses, as written
+  there: 5.1.0, ^5.1.0 or 5>", "language": "<optional: TypeScript,
+  Python, …>"}` (the docs' text and code snippets, of that version or
+  the closest it has; for Express 5's async errors it holds
+  `Promise` and `next(err)`; each snippet's `Source:` line names where
+  it is from, the version in its path —
+  `…/expressjs/express/blob/v5.1.0/…` — which is how to tell the
+  version served). The version goes in `version`, not on
+  the id. Its tools' own descriptions ask for at most 3 calls of each
+  per question: say so in the prompt. Call
   `resolve-library-id` first: the id comes from its result, unless the
   person gives one. A library's id is the same from run to run, so a
-  reply file may write it; Context7 can still change what it lists any
-  day, as a third party's server may. Each call sends the query to
+  reply file may write it. Context7 changes what its results look like
+  — it listed versions in October 2026 and no longer does, and its
+  first heading for one query differs from day to day — so a reply
+  file's `expect` for it names only what the answer cannot do without
+  (the library's id; a word of the subject, `Promise`), never a
+  version, a heading or the first line. Each call sends the query to
   Context7: the prompt keeps the person's private code and secrets out
   of it.
 - Which kinds to list in `[extend] kinds`: the one this list documents

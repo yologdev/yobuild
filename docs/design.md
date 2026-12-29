@@ -1554,7 +1554,11 @@ examples are.
   `check` loads plugins and lists their tools, it does not call them, and
   a `✓` says a tool ran, not that it worked — two of four candidates
   passed `check` and did not work. A gallery demo calls every tool its task
-  needs, and a live run reads what came back.
+  needs, and a live run reads what came back. (Built again 2026-12-28,
+  once yobuild ran each plugin as a process: its report is now
+  `["Fix first", "Fix later", "Not checked", "Waiting on you"]`, it has
+  no `facts`, and `no-writes` holds an edit, a write and two commands,
+  each refused.)
 
 **Order of PRs**: this design; then one PR per agent (web research, your
 MCP server, the third), each with the skill fixes its build found.
@@ -1908,11 +1912,14 @@ reply files (`demo`, `notag`, `offhead`, `refusals`). It went into the
 gallery as built.
 
 **The test.** It makes a copy with `yobuild new --from release-notes`.
-The `npm ci --ignore-scripts` line it prints is checked, and then run.
+The `npm ci --ignore-scripts` line it printed was checked, and then run.
 Each run's folder is a git repository with fixed dates, in the state its
 reply file is for. The `Sample` hook makes it, then checks that its refs,
 HEAD, status and every file under `.git` (size and modification time)
-are the same after the run.
+are the same after the run. (Since the build of 2026-12-28 the tool is
+one file on yobuild's plugin SDK, `plugins/git-history.mjs`, with no
+package: the copy prints no `npm ci` line, which the test checks, and
+runs as it is.)
 
 Like every gallery agent, it is built through the skill. What a build
 gets wrong goes into the skill, and the agent is built again; it is never

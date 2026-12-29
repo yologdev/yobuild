@@ -505,13 +505,21 @@ yo's words (`device.location`), checked for their shape only.
   is free. Use a server or plugin that runs the check and only reports
   (ESLint's `@eslint/mcp`), keep `tools = "read-only"`, and say what was
   not run (`npx tsc --noEmit`) in the report.
-- **`search`'s pattern**: ripgrep's regex when `rg` is installed, else
-  grep's basic one — keep patterns plain (`eval(`, `: any`), one per call,
-  so they mean the same on both.
+- **`search`'s pattern**: a regular expression, on every machine
+  (ripgrep's when `rg` is installed, else grep's extended one): write a
+  literal `(`, `)`, `{`, `+`, `?` or `|` with a backslash (`eval\(`), and
+  one pattern per call.
 - **What to tell the person of a read-only agent**: the gate may still
   ask Allow/Block for a writer or `bash` the agent does not have (it
   judges a call before the tool is looked up); Block is the answer, and
-  either answer changes nothing.
+  either answer changes nothing. Which calls ask: a `bash` command the
+  gate would ask about (`rm -rf src`), and `write_file` over a file
+  that is there. One the gate would let run — `bash` with `ls`,
+  `edit_file` on a file in the project, `write_file` of a new one — is
+  not asked and fails as `Tool edit_file not found` (`Tool bash not
+  found`). Under `--once` the
+  first kind prints `✗ Tool call denied: …`, the second `✗ Tool … not
+  found`: neither changes a file.
 - **No local files at all**: not possible — yoagent's tools are always
   there; `tools = "read-only"` is the least (reading, inside the folder
   yobuild runs in). Tell the person, and suggest running it in an empty

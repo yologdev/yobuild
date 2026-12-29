@@ -1,16 +1,29 @@
-# self-extending-reviewer: reviews a JavaScript / TypeScript project, read-only.
-# It sets up no linter in advance: when it needs one it searches for an MCP
-# server (find_plugin) and loads it for the session (load_plugin) — you are
-# asked before it starts, again with its tools in front of you, and before
-# each call of them. It never writes: tools = "read-only", and every loaded
-# tool asks.
+# self-extending-reviewer: reviews a JavaScript or TypeScript project and
+# reports what to fix, most important first. It has no linter of its own:
+# when a project's config names one, it searches for that linter's MCP
+# server and proposes to load it for the session. You are asked before
+# anything of it starts, again with its tools in front of you, and at each
+# call of a loaded tool. It cannot change your code: its own tools only read.
 #
-#   cd <your project>
-#   yobuild check <this folder>/agent.toml
-#   yobuild run <this folder>/agent.toml --scripted <this folder>/scripts/demo.json --once "$(cat <this folder>/scripts/demo.task)"
-#   DEEPSEEK_API_KEY=… yobuild run <this folder>/agent.toml      # live, on the web page
+# Run it from the project it should review (it works in the folder
+# `yobuild run` starts in):
 #
-# It works in the folder `yobuild run` starts in: start it in the project.
+#   yobuild check path/to/agent/agent.toml                      # vet it
+#   DEEPSEEK_API_KEY=… yobuild run path/to/agent/agent.toml     # live: open the page it prints, type the task
+#
+# The scripted demos (no key, no model cost) run on the page too, since a
+# load needs you there to answer — in a folder holding the sample project
+# (README.md):
+#
+#   yobuild run path/to/agent/agent.toml --scripted path/to/agent/scripts/demo.json "$(cat path/to/agent/scripts/demo.task)"
+#       answer Allow to "Start the MCP server …", Allow to "Keep the MCP server …", Allow to the lint call
+#   yobuild run path/to/agent/agent.toml --scripted path/to/agent/scripts/blocked.json "$(cat path/to/agent/scripts/blocked.task)"
+#       answer Block to "Start the MCP server …"
+#   yobuild run path/to/agent/agent.toml --scripted path/to/agent/scripts/not-offered.json "$(cat path/to/agent/scripts/not-offered.task)"
+#       nothing to answer: the package is refused before anything installs
+#
+# Ctrl+C ends a session; yobuild then prints the [[mcp]] block that would
+# keep a loaded server in this file. Nothing is written here by itself.
 
 [agent]
 name   = "self-extending-reviewer"
@@ -23,16 +36,16 @@ session_budget_usd = 1.0    # dollars in all, until yobuild stops
 max_turns          = 40     # model turns per run
 
 [builtins]
-tools  = "read-only"        # read, list and search only, inside the project: it never changes your code
-report = ["Fix first", "Fix later", "Tools loaded", "Not checked"]
-# gate stays "allow-list" (the default): [extend] needs it, and every
-# tool of a loaded server asks you before each call.
+tools  = "read-only"        # read, list and search only, inside the folder it runs in: no bash, no writers
+report = ["Must fix", "Worth fixing", "Linters loaded", "Left unchecked"]
 
 [frontend]
-web = true                  # the web page: you answer the load questions there
+web = true                  # the web page, at 127.0.0.1:8787
 
-[extend]                    # find an MCP server it lacks and load it, asking you twice
-kinds        = ["mcp"]
-max_loads    = 2            # servers per session
-max_attempts = 4            # load_plugin calls per session
-min_age_days = 7            # only versions published a week ago or more
+# The agent may search for a linter's MCP server and load it for the
+# session, asking you before it starts and again with its tools.
+[extend]
+kinds        = ["mcp"]      # MCP servers over stdio, from the MCP registry and npm
+max_loads    = 2            # servers a session
+max_attempts = 4            # load_plugin calls a session
+min_age_days = 7            # only versions published at least this many days ago

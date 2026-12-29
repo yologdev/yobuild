@@ -1,21 +1,24 @@
-# docs-helper: answers "how do I … with <library>?" for the owner's projects
-# from the library's current documentation, at the version the project
-# depends on — not from memory. It sets up no docs tool in advance: when it
-# needs one it searches the MCP registry for a remote docs server
-# (find_plugin; Context7 is the one it prefers) and connects to it for the
-# session (load_plugin) — you are asked before it connects, which variable
-# holds a key (answer with nothing: Context7 needs none), again with its
-# tools in front of you, and before each call of them. It never changes
-# your project: tools = "read-only", and every loaded tool asks.
+# docs-helper: answers "how do I do X with library Y?" for the project it
+# is run in — at the version the project depends on, from the library's
+# current documentation. It has no docs tool of its own: it finds one
+# (Context7, a remote MCP server that needs no key) and asks you before
+# it connects. It reads the project and never changes it.
 #
-#   cd <your project>
-#   yobuild check <this folder>/agent.toml
-#   yobuild run <this folder>/agent.toml --scripted <this folder>/scripts/demo.json "$(cat <this folder>/scripts/demo.task)"
-#       # no key needed: open the page and answer (README.md says what);
-#       # under --once, load_plugin is always refused (nobody to ask)
-#   DEEPSEEK_API_KEY=… yobuild run <this folder>/agent.toml      # live, on the web page
+# Run it from the project's folder (the agent works where `yobuild run`
+# starts), with this file's path:
 #
-# It works in the folder `yobuild run` starts in: start it in the project.
+#   yobuild check path/to/agent.toml                            # vet it
+#   DEEPSEEK_API_KEY=… yobuild run path/to/agent.toml           # live: open the page, type the question
+#
+# The scripted runs (no key, no model cost; Context7 is really called),
+# on the page — open the URL yobuild prints and answer its questions:
+#
+#   yobuild run path/to/agent.toml --scripted path/to/scripts/demo.json        "$(cat path/to/scripts/demo.task)"
+#   yobuild run path/to/agent.toml --scripted path/to/scripts/blocked.json     "$(cat path/to/scripts/blocked.task)"
+#   yobuild run path/to/agent.toml --scripted path/to/scripts/not-offered.json "$(cat path/to/scripts/not-offered.task)"
+#
+# README.md says what to answer in each. Under `--once` nobody is there
+# to allow the connection, so those runs show only the reading and the search.
 
 [agent]
 name   = "docs-helper"
@@ -25,18 +28,21 @@ prompt = "prompts/agent.md"
 [limits]
 budget_usd         = 0.25   # dollars per run
 session_budget_usd = 1.0    # dollars in all, until yobuild stops
-max_turns          = 30     # model turns per run
+max_turns          = 30     # model turns per run: a lookup needs about ten
 
 [builtins]
-tools  = "read-only"        # read, list and search only, inside the project: it never changes your files
+tools  = "read-only"        # read, list and search only: it has no tool that writes
 report = ["Short answer", "Sources used", "Left unverified"]
-# gate stays "allow-list" (the default): [extend] needs it, and every
-# tool of a loaded server asks you before each call.
 
 [frontend]
-web = true                  # the web page: you answer the connect questions there
+web = true                  # the web page, at 127.0.0.1:8787
 
-[extend]                    # find a remote docs server and connect to it, asking you twice
-kinds        = ["remote"]   # remote MCP servers from the MCP registry: nothing installs or runs here
-max_loads    = 1            # one docs server per session
-max_attempts = 3            # load_plugin calls per session
+# The agent may find a remote docs server in the MCP registry and connect
+# to it for the session. You are asked before it connects, then (for a
+# server that takes a key) which environment variable holds it — nothing,
+# for Context7 — then again with its tools in front of you; and each call
+# of its tools asks. Nothing of a remote server runs on this machine.
+[extend]
+kinds        = ["remote"]
+max_loads    = 1            # one docs server a session
+max_attempts = 3            # load_plugin calls a session

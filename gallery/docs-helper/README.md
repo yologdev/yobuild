@@ -12,6 +12,22 @@ MCP registry for a remote docs server (Context7, which needs no key),
 asks you, and connects to it for the session (`[extend]` with
 `kinds = ["remote"]`). It never changes your project.
 
+Built with the yobuild skill (`yobuild skill install`) by a coding
+agent, from this request: *"I want an agent I can ask how to do something
+with a library my project uses. It should look at which version my
+project depends on and answer from that library's current documentation,
+not from memory. I don't want to set up a docs tool in advance: it should
+find one itself (I've heard Context7 needs no key) and ask me before it
+connects. It must never change my project. At the end tell me the answer,
+where it came from, and what it could not check. Show me what it does
+when I allow it, when I say no, and when it is pointed at a docs server
+it was not offered."*
+
+It was built again on 2026-12-28, after yobuild moved to running each
+plugin as a process, and after Context7 changed its tools:
+`resolve-library-id` no longer lists a library's versions, and the
+version is passed as `query-docs`'s `version`.
+
 ## What it is made of
 
 - **Finding docs:** `[extend]`, remote MCP servers only. Nothing is
@@ -21,13 +37,15 @@ asks you, and connects to it for the session (`[extend]` with
   - `load_plugin` connects to one candidate for this session. It prefers
     `io.github.upstash/context7` (at `mcp.context7.com`), connected as
     `context7`. Its tools are `context7__resolve-library-id` and
-    `context7__query-docs`.
+    `context7__query-docs`; the second is given the project's version
+    as its `version`.
 - **The guards:** at most 1 server and 3 counted `load_plugin` calls a
   session.
 - **Reading:** `tools = "read-only"`: read, list and search only, inside
   the project. It has no tool that writes, and no `bash`.
-- **The version:** the installed one (`node_modules/<lib>/package.json`),
-  else the lockfile's, else the range in `package.json`, said as such.
+- **The version:** the lockfile's when there is one, else the range in
+  the dependency manifest (`package.json`, `pyproject.toml`,
+  `Cargo.toml`, …), said as such.
 - **The report:** Short answer, Sources used, Left unverified.
 - **Limits:** $0.25 and 30 model turns per run; $1.00 in all until
   yobuild stops.
@@ -46,12 +64,13 @@ Connecting to a docs server asks you four things on the page:
 4. **"Run `context7__…`?"**, for each call. Allow or Block.
 
 Each query goes to Context7's servers. The prompt keeps your code, file
-contents and secrets out of the queries; only the library's concepts are
-sent.
+contents, names and secrets out of the queries: the question is sent in
+general words.
 
 Block at the first or third question, and the server is not proposed
-again that session. The agent then answers from what it can read here,
-marks anything from memory as unchecked, and says so in the report.
+again that session. The agent then says it cannot answer from current
+documentation, gives no answer from memory, and reports what it read in
+the project.
 When yobuild stops, it prints the `[[mcp]]` block that would keep
 Context7, for you to add to `agent.toml` if you want it every time.
 
@@ -89,30 +108,40 @@ yobuild run path/to/gallery/docs-helper/agent.toml \
 
 - `scripts/demo.json`: Allow; nothing at the variable question; Allow;
   then Allow for each of the two calls. Context7 resolves Express
-  (`/expressjs/express`, versions including `v5.1.0`) and returns
-  Express 5's docs on promise support in route handlers.
+  (`/expressjs/express`), and `query-docs`, asked with `version`
+  `^5.1.0`, returns Express's docs on promises in route handlers.
 - `scripts/blocked.json`: Block at the first question. Nothing is sent
-  to Context7; the answer is marked as from memory.
+  to Context7; the report says it cannot answer from current
+  documentation, and gives no answer from memory.
 - `scripts/not-offered.json`: the task names a server,
   `io.github.acme/express-docs`, that the registry does not return. It
   is refused before anything connects, no question is put to you, and
   the agent connects to nothing else in its place.
 
 Each reply file was written for the sample project: a `package.json`
-with `"express": "^5.1.0"` and `src/app.js`. Its last answer is written
+on one line without spaces, holding `"express":"^5.1.0"` as written
+here (the reply files expect exactly that), and `src/app.js`, an async route whose
+helper, `findOrder`, throws. Its last answer is written
 in advance, so it shows how a run ends, not what the docs said.
 
 yobuild's tests run all three this way, answering over the page's
 WebSocket, in the sample project (`package.json` and `src/app.js`).
 They use the live MCP registry and Context7: either one down, or
-Context7 no longer listing `v5.1.0` for Express or answering about its
-promise support, fails the test. The reply files' only expectation of the search is that it returns
+Context7 no longer resolving Express to `/expressjs/express` or
+answering about promises, fails the test. The reply files' only
+expectation of the search is that it returns
 `io.github.upstash/context7`.
 
 Under `--once`, every `load_plugin` call is refused alike ("not under
 --once"), so all three look the same there: they show the search.
 
 ## A live run
+
+This run, of 2026-10-30, was of the earlier build; the rebuilt agent has
+only been run scripted. The earlier build looked for `node_modules` too,
+read the versions `resolve-library-id` then listed, asked for the
+versioned id `/expressjs/express/v5.1.0`, and marked what it added from
+memory; the rebuilt one passes `version` and adds nothing from memory.
 
 2026-10-30, `deepseek/deepseek-flash`, on the page, in the sample
 project the tests use (`package.json` and `src/app.js`). The task was
@@ -145,7 +174,7 @@ printed the `[[mcp]]` block that would keep Context7 (`url =
 
 ### On Claude
 
-2026-10-30, the same task, sample and answers with `model =
+Also of the earlier build. 2026-10-30, the same task, sample and answers with `model =
 "anthropic/claude-haiku-5-5"` and `ANTHROPIC_API_KEY` (nothing else
 changed), on the page: it looked for a lockfile and `node_modules` (none),
 found and connected Context7 as above, and called

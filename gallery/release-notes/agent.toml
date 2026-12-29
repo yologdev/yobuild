@@ -1,13 +1,18 @@
-# release-notes: drafts release notes for a project from its git history —
-# everything since the last version tag (v1.2.3), grouped into features,
-# fixes and other changes, in plain words for the people who use it. It only
-# reads: `tools = "read-only"`, and its one tool of its own (plugins/) runs
-# only git commands that read.
+# release-notes: drafts release notes from the commits since the last
+# version tag (vX.Y.Z), grouped into features, fixes and other changes.
+# It only reads: yoagent's read-only tools, and one tool of its own
+# (plugins/git-history.mjs) that runs git with fixed, reading arguments.
 #
-# From the project's folder (the agent works in the folder `yobuild run` starts in):
-#   yobuild check path/to/release-notes/agent.toml
-#   yobuild run path/to/release-notes/agent.toml --scripted path/to/release-notes/scripts/demo.json --once "$(cat path/to/release-notes/scripts/demo.task)"
-#   DEEPSEEK_API_KEY=… yobuild run path/to/release-notes/agent.toml        # live: the web page
+# Run these from the project's folder (a git repository), not from here:
+#
+#   yobuild check path/to/agent.toml                                # vet it
+#   yobuild run path/to/agent.toml --scripted path/to/scripts/demo.json --once "$(cat path/to/scripts/demo.task)"
+#   DEEPSEEK_API_KEY=… yobuild run path/to/agent.toml "Draft the release notes for everything since the last version tag."
+#
+# Each reply file in scripts/ was written for one state of the sample
+# project: demo.json and refusals.json (version tags in HEAD's history),
+# notag.json (no version tag yet), offhead.json (a version tag outside
+# HEAD's history).
 
 [agent]
 name   = "release-notes"
@@ -15,19 +20,19 @@ model  = "deepseek/deepseek-flash"   # needs DEEPSEEK_API_KEY
 prompt = "prompts/agent.md"
 
 [limits]
+max_turns          = 20     # model turns a run
 budget_usd         = 0.25   # dollars per run
 session_budget_usd = 1.0    # dollars in all, until yobuild stops
-max_turns          = 20     # model turns per run
-
-[[plugin]]
-plugin  = "./plugins/git-history.ts"
-grants  = { workspace = true }   # workspace.cwd: the repository it reads
-allow   = ["release_commits"]    # it only reads git: runs without asking
 
 [builtins]
-tools  = "read-only"        # read, list and search, inside the project; nothing that writes
+tools  = "read-only"        # read, list and search only, inside the project's folder: no bash, no writers
 report = ["Range covered", "Release notes draft", "Grouping unsure"]
-# no `facts`: it may add unreferenced objects to .git, and the owner wants nothing changed
 
 [frontend]
 web = true                  # the web page, at 127.0.0.1:8787
+
+# The one tool no listed part gives a read-only agent: git's history.
+[[plugin]]
+plugin = "./plugins/git-history.mjs"
+grants = { workspace = true }        # workspace.cwd: the folder yobuild run starts in
+allow  = ["release_commits"]         # it only reads: runs without asking

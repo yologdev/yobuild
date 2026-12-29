@@ -613,6 +613,8 @@ impl Report {
             }
             if let Some(handlers) = &entry.handlers {
                 match handlers.is_empty() {
+                    // A process plugin with tools and no hook: its tools are said above.
+                    true if !entry.tools.is_empty() => {}
                     true => out.push_str("  handlers: none (it offers no tool)\n"),
                     false => out.push_str(&format!("  handlers: {}\n", handlers.join(", "))),
                 }
@@ -1908,6 +1910,10 @@ mod tests {
         rutis.confined = true;
         let mut empty = entry("e", Ecosystem::Plugin);
         empty.handlers = Some(Vec::new());
+        // Tools and no hook: the tools say it, no `handlers` line.
+        let mut tools_only = entry("t", Ecosystem::Plugin);
+        tools_only.handlers = Some(Vec::new());
+        tools_only.tools = vec![tool("count", ToolKind::Allowed)];
         let agent = Agent {
             name: "x".into(),
             together: Together::Started,
@@ -1915,7 +1921,7 @@ mod tests {
             install_scripts: vec!["koffi".into()],
             ..Agent::default()
         };
-        let report = Report::new(vec![pi, dsh, rutis, empty], agent);
+        let report = Report::new(vec![pi, dsh, rutis, empty, tools_only], agent);
         assert!(report.ok);
         assert_eq!(
             report.text(),
@@ -1932,6 +1938,8 @@ mod tests {
              \x20 confined by the sandbox\n\
              plugin e  plugin ./e.ts  ok\n\
              \x20 handlers: none (it offers no tool)\n\
+             plugin t  plugin ./t.ts  ok\n\
+             \x20 tools: count (allowed)\n\
              agent x: ok\n\
              \x20 tools: read_file (free)\n\
              \x20 install scripts not run (the DSH base): koffi\n"

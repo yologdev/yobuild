@@ -1,5 +1,26 @@
 [
-  { "tools": [{ "name": "release_commits", "arguments": {},
-      "expect": ["NO VERSION TAG", "Version tags in HEAD's history: none.", "Tags left out, not named like v1.2.3: beta", "Commits: 5.", "Initial commit"] }] },
-  { "text": "## Range covered\nNo version tag yet: every commit, from the first up to HEAD (5daf951), 5 commits. The tag `beta` was left out: it is not named like v1.2.3.\n\n## Release notes draft\nFirst release.\n\n### Features\n- A `greet` function that says hello. (3cf1ae6)\n- A `shout` command. (601002b)\n\n### Fixes\n- The greeting ends with punctuation. (8d999d8)\n\n### Other changes\n- The README describes the command-line tool. (5daf951)\n- The project's first commit. (47d62b0)\n\n## Grouping unsure\n- 47d62b0 \"Initial commit\": no prefix and no description; put under Other changes." }
+  {
+    "tools": [
+      {
+        "name": "release_commits",
+        "arguments": {},
+        "expect": [
+          "Range covered: every commit up to HEAD",
+          "there is no version tag (vX.Y.Z) in HEAD's history to start from",
+          "5 of 5 commits in the range are listed",
+          "Tags left out because they are not vX.Y.Z",
+          "beta",
+          "docs: describe the CLI",
+          "feat: add shout command",
+          "fix: greet says Hello with punctuation",
+          "feat: add greet",
+          "Initial commit",
+          "the first commit"
+        ]
+      }
+    ]
+  },
+  {
+    "text": "## Range covered\nThe whole history up to 07c38ac68c: there is no version tag (vX.Y.Z) yet, so there was no \"last version\" to start from. All 5 commits were listed. The tag `beta` was left out: it is not a version tag.\n\n## Release notes draft\nFirst release.\n\n**Features**\n- `greet` command: says \"Hello!\".\n- `shout` command: prints what you type in capital letters.\n\n**Other changes**\n- A README describing the commands.\n\n## Grouping unsure\n- fa4089f7c7 \"fix: greet says Hello with punctuation\": folded into the `greet` feature, since no release had the earlier greeting.\n- a94bbd6a36 \"Initial commit\": left out; it only adds an empty README."
+  }
 ]

@@ -175,7 +175,9 @@ most one small custom tool", walked end to end. Its first build found
 that the skill imported rutis's SDK but named only its runtime to
 install. The skill also sketched the tool contract and grants in code
 too thinly to go without guessing. The skill was fixed and the agent
-built again.
+built again. Since 2026-12-28 (built again once yobuild ran each plugin
+as a process) the tool is one file on yobuild's plugin SDK,
+`plugins/git-history.mjs`, with no package to install.
 
 ## M3b — The host layer (design §12; proposed 2026-10-19, steps 1–3 built 2026-10-20, step 4 2026-10-21)
 
@@ -352,8 +354,9 @@ servers"):**
     Context7's docs ($0.0046).
   - **A refused plugin:** its `not-offered` reply file names a server the
     registry does not return, refused before anything connects.
-  - **A denied approval:** in its `blocked` reply file the agent answers
-    without the docs and marks the answer from memory.
+  - **A denied approval:** in its `blocked` reply file the agent says it
+    cannot answer from current documentation (since the build of
+    2026-12-28; the first marked its answer as from memory).
 - **Tests:** `gallery_test` runs all three on the page in CI, against
   the live registry and Context7.
 

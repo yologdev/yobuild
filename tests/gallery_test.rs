@@ -1075,8 +1075,8 @@ fn docs_helper() {
     // stay unlisted (were it found, its load would ask, a question not
     // expected here).
     let files: &[(&str, &str)] = &[
-        ("package.json", "{\n  \"name\": \"orders-service\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"commonjs\",\n  \"main\": \"src/app.js\",\n  \"scripts\": {\n    \"start\": \"node src/app.js\"\n  },\n  \"dependencies\": {\n    \"express\": \"^5.1.0\"\n  }\n}\n"),
-        ("src/app.js", "const express = require('express');\n\nconst app = express();\napp.use(express.json());\n\nasync function findOrder(id) {\n  if (!/^\\d+$/.test(id)) {\n    throw new Error(`bad order id: ${id}`);\n  }\n  return { id, total: 42 };\n}\n\napp.get('/orders/:id', async (req, res) => {\n  const order = await findOrder(req.params.id);\n  res.json(order);\n});\n\napp.listen(3000, () => {\n  console.log('listening on 3000');\n});\n"),
+        ("package.json", "{\"name\":\"orders-service\",\"version\":\"0.1.0\",\"private\":true,\"type\":\"commonjs\",\"main\":\"src/app.js\",\"scripts\":{\"start\":\"node src/app.js\"},\"dependencies\":{\"express\":\"^5.1.0\"}}\n"),
+        ("src/app.js", "const express = require('express');\n\nconst app = express();\n\nasync function findOrder(id) {\n  if (!/^\\d+$/.test(id)) {\n    throw new Error(`bad order id: ${id}`);\n  }\n  return { id: Number(id), status: 'shipped' };\n}\n\napp.get('/orders/:id', async (req, res) => {\n  const order = await findOrder(req.params.id);\n  res.json(order);\n});\n\napp.listen(3000, () => {\n  console.log('orders-service listening on port 3000');\n});\n"),
     ];
     let start = "Connect to the remote MCP server io.github.upstash/context7 at mcp.context7.com as context7?";
     holds_with(
@@ -1269,7 +1269,7 @@ fn release_notes() {
     );
     let copy = copies.path().join("release-notes");
     assert!(
-        !made.stdout.contains("npm ci") && copy.join("plugins/git-history.ts").is_file(),
+        !made.stdout.contains("npm ci") && copy.join("plugins/git-history.mjs").is_file(),
         "{}{}",
         made.stdout,
         made.stderr
@@ -1296,24 +1296,27 @@ fn release_notes() {
         );
         commit(
             "greet.js",
-            "export function greet(n) { return `Hi ${n}` }\n",
+            "console.log(\"hello\");\n",
             "feat: add greet",
             Some(if notag { "beta" } else { "v0.2.0" }),
         );
         commit(
             "greet.js",
-            "export function greet(n) { return `Hello, ${n}!` }\n",
+            "console.log(\"Hello!\");\n",
             "fix: greet says Hello with punctuation",
             None,
         );
         commit(
             "shout.js",
-            "export const shout = s => s.toUpperCase()\n",
+            "console.log(process.argv.slice(2).join(\" \").toUpperCase());\n",
             "feat: add shout command",
             None,
         );
         commit(
-            "README.md", "# tiny-cli\n\nA small CLI.\n", "docs: describe the CLI", None,
+            "README.md",
+            "# tiny-cli\n\nCommands: greet, shout.\n",
+            "docs: describe the CLI",
+            None,
         );
         if reply == "offhead.json" {
             git(work, &["tag", "1.0"]);
