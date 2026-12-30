@@ -1,6 +1,6 @@
 [package]
 name = "yobuild"
-version = "0.3.2"
+version = "0.4.0-dev.1"
 edition = "2021"
 resolver = "3"
 description = "Build an agent by choosing its parts: plugins from other ecosystems on the yoagent loop, a few built-ins of its own, and a frontend"
@@ -65,14 +65,13 @@ pkg-fmt = "tgz"
 async-trait = "0.1"
 # DshHome: a private, per-process home for DSH's own services.
 tempfile = "3"
-# yoagent from its repository, at one commit, until its next release
-# (0.28.4 on crates.io lacks `yoagent::http` and `yoagent::process_group`,
-# which yoagent-plugins needs). Not publishable as it is: a release of
-# yobuild waits for yoagent's.
-yoagent = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }
-# Plugins: one process and one yoagent `Extension` each. Unreleased: from yoagent's repository, at the
-# commit yoagent itself is taken at.
-yoagent-plugins = { git = "https://github.com/yologdev/yoagent", rev = "cd5c53a" }
+# yoagent and yoagent-plugins at their development releases (-dev), pinned
+# exactly: yoagent 0.28.4 lacks `yoagent::http` and `yoagent::process_group`,
+# which yoagent-plugins needs, and yoagent-plugins has no stable release
+# yet. yobuild's stable 0.4.0 waits for theirs.
+yoagent = "=0.28.5-dev.1"
+# Plugins: one process and one yoagent `Extension` each.
+yoagent-plugins = "=0.1.0-dev.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
