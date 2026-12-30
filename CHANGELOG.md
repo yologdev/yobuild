@@ -161,6 +161,12 @@ its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
   yobuild's own folder …: name a folder outside it"), since what is
   there also starts unconfined. The default home is not affected, unless
   the agent works inside it.
+- **`check` and `log` take their options before the manifest too**
+  (`yobuild check --static --json agent.toml`); a second manifest is
+  refused, naming both. `run` and `serve` keep the manifest first, since
+  every word after it may be the task's, and an option in its place is
+  now said ("--once: the manifest comes first, then the options: yobuild
+  run <agent.toml> --once …") before the usage.
 - **The terminal is put back when the terminal UI is killed.** A UI
   ended by a signal it cannot answer (`kill -9`, a crash) left the
   keyboard raw; yobuild now restores the keyboard's settings (stdin's,

@@ -167,7 +167,17 @@ fn start() -> Result<ExitCode, BoxError> {
             return Ok(ExitCode::SUCCESS);
         }
         Some(path) if !path.starts_with('-') => PathBuf::from(path),
-        _ => return Err(USAGE.into()),
+        // Every word after the manifest may be the task's, so its place
+        // is fixed: said, before the usage (the option may not be one
+        // this command takes).
+        Some(option) => {
+            let command = command.as_deref().unwrap_or("run");
+            return Err(format!(
+                "{option}: the manifest comes first, then the options: yobuild {command} <agent.toml> {option} …\n{USAGE}"
+            )
+            .into());
+        }
+        None => return Err(USAGE.into()),
     };
     let manifest = Manifest::load(&path)?;
     let mut options = Options::new(manifest);
@@ -393,24 +403,37 @@ fn stopped_report(path: &std::path::Path, error: &str) {
     }
 }
 
+/// The one manifest `check` and `log` take, wherever it stands among
+/// their options: a second one is refused, naming both.
+fn one_manifest(command: &str, path: &mut Option<PathBuf>, word: String) -> Result<(), BoxError> {
+    match path {
+        Some(first) => Err(format!(
+            "{command} takes one manifest ({} and {word} given)\n{USAGE}",
+            first.display()
+        )
+        .into()),
+        None => {
+            *path = Some(PathBuf::from(word));
+            Ok(())
+        }
+    }
+}
+
 /// `yobuild log <agent.toml> [-n N] [--json]`: the agent's last runs, as
 /// its run log keeps them (design §16) — oldest first, so the latest is
 /// last; `--json` the entries as logged.
 fn log(mut args: impl Iterator<Item = String>) -> Result<ExitCode, BoxError> {
     use std::io::Write;
     use yobuild::run_log::RunLog;
-    let path = match args.next() {
-        Some(help) if help == "-h" || help == "--help" => {
-            out!("{USAGE}");
-            return Ok(ExitCode::SUCCESS);
-        }
-        Some(path) if !path.starts_with('-') => PathBuf::from(path),
-        _ => return Err(USAGE.into()),
-    };
-    let manifest = Manifest::load(&path)?;
+    // The manifest and the options in any order: no word here is a task's.
+    let mut path = None;
     let (mut n, mut json) = (10, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "-h" | "--help" if path.is_none() => {
+                out!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
             "--json" => json = true,
             "-n" => {
                 let given = args.next().ok_or(USAGE)?;
@@ -420,9 +443,13 @@ fn log(mut args: impl Iterator<Item = String>) -> Result<ExitCode, BoxError> {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| format!("-n {given}: a number of runs, 1 or more"))?;
             }
-            other => return Err(format!("unknown option {other}\n{USAGE}").into()),
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option {other}\n{USAGE}").into())
+            }
+            _ => one_manifest("log", &mut path, arg)?,
         }
     }
+    let manifest = Manifest::load(&path.ok_or(USAGE)?)?;
     let log = RunLog::of(&manifest, None)?;
     let read = log.read(n)?;
     let text = match json {
@@ -577,25 +604,26 @@ fn skill(args: impl Iterator<Item = String>) -> Result<ExitCode, BoxError> {
 fn check(mut args: impl Iterator<Item = String>) -> Result<ExitCode, BoxError> {
     use std::io::Write;
     use yobuild::run::check::{check, check_static, CheckOptions};
-    let path = match args.next() {
-        Some(help) if help == "-h" || help == "--help" => {
-            out!("{USAGE}");
-            return Ok(ExitCode::SUCCESS);
-        }
-        Some(path) if !path.starts_with('-') => PathBuf::from(path),
-        _ => return Err(USAGE.into()),
-    };
-    let mut options = CheckOptions::new(Manifest::load(&path)?);
-    let mut json = false;
-    let mut only_read = false;
-    for arg in args {
+    // The manifest and the options in any order: no word here is a task's.
+    let mut path = None;
+    let (mut locked, mut json, mut only_read) = (false, false, false);
+    for arg in args.by_ref() {
         match arg.as_str() {
-            "--locked" => options.locked = true,
+            "-h" | "--help" if path.is_none() => {
+                out!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            "--locked" => locked = true,
             "--json" => json = true,
             "--static" => only_read = true,
-            other => return Err(format!("unknown option {other}\n{USAGE}").into()),
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option {other}\n{USAGE}").into())
+            }
+            _ => one_manifest("check", &mut path, arg)?,
         }
     }
+    let mut options = CheckOptions::new(Manifest::load(&path.ok_or(USAGE)?)?);
+    options.locked = locked;
     if only_read && options.locked {
         return Err(
             "--locked and --static: a static check installs nothing, so has no lock to hold to"

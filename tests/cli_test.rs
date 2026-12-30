@@ -83,6 +83,16 @@ fn arguments_are_checked_before_anything_runs() {
     for (args, error) in [
         (vec!["frob"], "yobuild: unknown command \"frob\""),
         (vec!["run"], "yobuild: usage: yobuild run"),
+        // `run`'s and `serve`'s manifest comes first: every word after it
+        // may be the task's. Said, with the option given.
+        (
+            vec!["run", "--once", &agent, "x"],
+            "yobuild: --once: the manifest comes first, then the options: yobuild run <agent.toml> --once …\n",
+        ),
+        (
+            vec!["serve", "--locked", &agent],
+            "yobuild: --locked: the manifest comes first, then the options: yobuild serve <agent.toml> --locked …\n",
+        ),
         (
             vec!["run", &agent, "--once"],
             "yobuild: --once needs a task",
@@ -1220,12 +1230,26 @@ fn a_scheduled_run_writes_its_report_and_logs_what_waits_on_the_owner() {
             "yobuild: -n 0: a number of runs, 1 or more",
         ),
         (vec!["--frob"], "yobuild: unknown option --frob"),
+        (
+            vec!["b.toml"],
+            "yobuild: log takes one manifest (agent.toml and b.toml given)",
+        ),
     ] {
         let out = logged(home.path(), dir.path(), &args);
         assert_eq!(out.status.code(), Some(1), "{args:?}");
         let stderr = text(&out.stderr);
         assert!(stderr.starts_with(error), "{args:?}: {stderr}");
     }
+    // The options before the manifest read the same.
+    let first = bin()
+        .env("YOBUILD_HOME", home.path())
+        .args(["log", "--json", "-n", "1", "agent.toml"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let last = logged(home.path(), dir.path(), &["--json", "-n", "1"]);
+    assert!(first.stdout == last.stdout && !first.stdout.is_empty());
 }
 
 #[test]
@@ -1889,6 +1913,28 @@ fn check_lists_an_mcp_servers_tools_and_refuses_bad_arguments() {
     let (code, _, err) = check(&[&agent, "--once"], dir.path());
     assert_eq!(code, Some(1));
     assert!(err.starts_with("yobuild: unknown option --once"), "{err}");
+    // The options before the manifest, or around it: `check` has no task.
+    let (code, first, err) = check(&["--static", "--json", &agent], dir.path());
+    assert_eq!(code, Some(0), "{first}{err}");
+    let (_, last, _) = check(&[&agent, "--static", "--json"], dir.path());
+    assert!(
+        first.contains("\"static\": true") && first == last,
+        "{first}"
+    );
+    let (code, _, err) = check(&["--json", &agent, "other.toml"], dir.path());
+    assert_eq!(code, Some(1));
+    assert!(
+        err.starts_with(&format!(
+            "yobuild: check takes one manifest ({agent} and other.toml given)\n"
+        )),
+        "{err}"
+    );
+    let (code, _, err) = check(&["--static", "--locked", &agent], dir.path());
+    assert_eq!(code, Some(1));
+    assert!(err.starts_with("yobuild: --locked and --static: "), "{err}");
+    let (code, _, err) = check(&["--json"], dir.path());
+    assert_eq!(code, Some(1));
+    assert!(err.starts_with("yobuild: usage: yobuild run "), "{err}");
 }
 
 /// Whether DSH's runtime is installed (`npm ci` in `adapters/dsh`);
