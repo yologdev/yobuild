@@ -11,7 +11,8 @@ an agent is a short settings file and a prompt.
 
 > Status: **0.3** (macOS and Linux; on crates.io, and binaries on the
 > releases page). Built: the manifest, `yobuild run` and `yobuild check`,
-> installing pinned plugins, the built-ins, the frontends (web page,
+> installing pinned plugins, plugins of your own as one file (`plugin =
+> …`) and other agents' hook scripts (`hooks = …`), the built-ins, the frontends (web page,
 > phone, terminal), the host layer (grants, the kept environment), a
 > gallery of agents built through the skill, `yobuild new` / `yobuild
 > skill install`, agents that find and load a tool they lack (MCP
@@ -86,7 +87,8 @@ yobuild runs on macOS and Linux (not Windows yet). Download it for your
 machine from the
 [releases page](https://github.com/yologdev/yobuild/releases) (unpack
 the `.tar.gz` and put `yobuild` on your PATH), or build it with Rust
-1.88+ (below). Agents with plugins need Node 22.19+ and npm 11.19+:
+1.88+ (below). Agents with pi, DSH or hooks plugins, or a plugin of
+your own that Node starts, need Node 22.19+ and npm 11.19+:
 yobuild installs its own runtime files into `~/.yobuild` the first time a
 plugin needs them. What each release brings:
 [CHANGELOG.md](CHANGELOG.md).
@@ -180,8 +182,8 @@ MCP servers itself (never running a package script), into
 says (`agent.toml` → `agent.lock`, written on the first run; check it
 in; `--locked` refuses a lock that is not current). A plugin of your
 own is one file, with nothing to install. `yobuild check agent.toml`
-vets every plugin and MCP server without a model or a key — each alone
-(the compatibility matrix's probe), then the agent together — and says
+vets every plugin and MCP server without a model or a key — each alone,
+started as `run` starts it, then the agent together — and says
 what each adds, how the gate treats each tool, and what `run` would
 refuse (exit 1). The other agents built in: `yobuild new --list`.
 
@@ -218,11 +220,21 @@ yobuild skill install                                             # the skill, u
 - yobuild installs its own runtime files again by itself, in a new folder
   under `~/.yobuild/runtime/` (an older yobuild keeps its own).
 - Copied agents (`yobuild new --from`) are yours and stay as they are.
-- A lock with DSH plugins was made against yobuild's DSH base: when a new
-  yobuild's base changed, `--locked` refuses it, and a run without
-  `--locked` locks it again (commit the new lock).
+- A lock with pi or DSH plugins records the part of yobuild it was made
+  against (the pi builder, the DSH base): when a new yobuild's changed,
+  `--locked` refuses it, and a run without `--locked` locks it again
+  (commit the new lock).
+- From 0.3 to 0.4: a rutis plugin of your own (`rutis = "./file"`) no
+  longer loads, and yobuild says so when it reads the manifest. Write it
+  as a plugin program (`plugin = "./file"`, the guide's
+  [Plugins and servers](docs/guide.md#plugins-and-servers)). A copy of
+  the `release-notes` agent made before 0.4 has such a plugin: make the
+  copy again. With `[sandbox]`, a `YOBUILD_HOME` in a folder plugins may
+  write is refused.
 - `~/.yobuild` can be deleted whenever no yobuild is running: what it
-  holds is installed again when needed.
+  installed is installed again when needed. The saved sessions
+  (`sessions/`) and the run logs (`logs/`) are not: keep those folders
+  to keep them.
 
 ## Documents
 

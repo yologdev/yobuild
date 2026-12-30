@@ -513,6 +513,14 @@ fn yobuilds_own_folder_in_a_writable_one_is_refused() {
                 );
             }
         }
+        // A home not given from the root is read from the working
+        // folder: here, up to the root and down into the temp folder.
+        let up = "../".repeat(64);
+        let relative = PathBuf::from(format!("{up}{}/yo", tmp.display()));
+        assert_eq!(
+            rules(&p.cwd, &relative).unwrap_err(),
+            refused(&relative, &may_write)
+        );
         // A link that leads to itself ends, refused or not.
         let around_again = p.home.join("loop");
         std::os::unix::fs::symlink(&around_again, &around_again).unwrap();

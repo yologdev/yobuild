@@ -28,6 +28,12 @@ its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
   call asking). A loaded pi package whose own policy judges calls by the
   conversation has its tools' calls refused, saying so: put such a
   package in the manifest.
+- **The gallery's `code-reviewer`, `self-extending-reviewer`,
+  `docs-helper` and `release-notes` were built again** through the
+  skill on this yobuild, and run live again (their READMEs). An agent
+  made with `yobuild new --from` one of them before 0.4 keeps working,
+  but for `release-notes`, whose tool was a rutis plugin: make it
+  again.
 - **`examples/coding_agent.rs` is gone** (with its `--watch`): the same
   agent is `examples/coding.toml`, which `scripts/try-coding-agent.sh`
   now runs.
@@ -135,7 +141,8 @@ its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
   run early, never late. When the live table
   cannot be fetched, the run says so and is priced from yobuild's own
   table. Your own `YOAGENT_PRICES` file still wins over both.
-- **The sandbox refuses a yobuild home plugins could write.** With
+- **Breaking, with `[sandbox]`: a yobuild home plugins could write is
+  refused.** With
   `[sandbox]` and yobuild's home (`YOBUILD_HOME`, else `~/.yobuild`) in
   a folder plugins may write — a temp folder, the agent's folder, a
   `write` entry — a confined plugin could rewrite the files later
