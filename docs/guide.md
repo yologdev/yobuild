@@ -568,7 +568,8 @@ and the agent's tools reach your files. What yobuild does:
   it before anything starts and refuses with what to do. `check` says
   which entries are confined. yobuild's own folder must be outside what
   plugins may write: with `YOBUILD_HOME` in the agent's folder, a temp
-  folder or a `write` entry, the run is refused.
+  folder or a `write` entry, the run is refused, and so is a `write`
+  entry or an agent's folder inside yobuild's own folder.
 - **Budgets and limits**, per run and per session; a run that would spend
   more stops, and says which limit.
 - **Questions that do not block:** the agent asks with `ask_owner` and

@@ -155,7 +155,12 @@ its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
   `write` entry — a confined plugin could rewrite the files later
   plugins start from. Such a run is now refused before anything starts
   ("the sandbox: yobuild's own folder … is in …: set YOBUILD_HOME to a
-  folder plugins cannot write"). The default home is not affected.
+  folder plugins cannot write"). The other way round is refused too: a
+  folder plugins may write — a `write` entry, `YOAGENT_DSH_HOME`, the
+  agent's own folder — inside yobuild's home ("the sandbox: … is in
+  yobuild's own folder …: name a folder outside it"), since what is
+  there also starts unconfined. The default home is not affected, unless
+  the agent works inside it.
 - **The terminal is put back when the terminal UI is killed.** A UI
   ended by a signal it cannot answer (`kill -9`, a crash) left the
   keyboard raw; yobuild now restores the keyboard's settings (stdin's,

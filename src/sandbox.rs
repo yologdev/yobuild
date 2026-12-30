@@ -296,6 +296,24 @@ impl Rules {
                     yobuild.display()
                 ));
             }
+            // The other way round: a writable folder inside it. What is
+            // there starts unconfined too (the terminal UI, another
+            // agent's plugins), so a plugin writing it would leave the
+            // sandbox at the next start. By what the folders are, as
+            // above; a home not there yet holds nothing.
+            if let Some(own) = identity(&absolute) {
+                let inside = |w: &&PathBuf| w.ancestors().any(|a| identity(a) == Some(own));
+                if let Some(folder) = write.iter().find(inside) {
+                    let what = match *folder == cwd {
+                        true => format!("the agent's folder {}", folder.display()),
+                        false => format!("{}, which plugins may write,", folder.display()),
+                    };
+                    return Err(format!(
+                        "the sandbox: {what} is in yobuild's own folder {}, which holds the files plugins start from: name a folder outside it, or set YOBUILD_HOME to a folder that does not hold it (the default is ~/.yobuild)",
+                        yobuild.display()
+                    ));
+                }
+            }
         }
         let mut hide: Vec<Hidden> = Vec::new();
         let mut notes = Vec::new();

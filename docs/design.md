@@ -6139,7 +6139,17 @@ is installed (`run::prepare`, so `check` says it too):
   cannot write (the default is ~/.yobuild)"): the SDK, the adapters and
   the installed packages later plugins start from are there. Refused,
   not covered read-only: a folder above it that plugins may write can be
-  renamed and another put in its place.
+  renamed and another put in its place;
+- a folder plugins may write inside yobuild's own folder — a `write`
+  entry, `YOAGENT_DSH_HOME`, a temp folder, the agent's folder ("the
+  sandbox: Y, which plugins may write, is in yobuild's own folder X,
+  which holds the files plugins start from: name a folder outside it, or
+  set YOBUILD_HOME to a folder that does not hold it (the default is
+  ~/.yobuild)"; "the sandbox: the agent's folder Y is in …"): what is
+  there starts unconfined too — the terminal UI, the plugins of an agent
+  without `[sandbox]` — so a plugin that wrote it would leave the
+  sandbox at the next start. Found by what the folders are (device and
+  inode), for a home that is there; one not made yet holds nothing.
 
 A `hide` path not there hides nothing and is said (a Warning in `run`, a
 note in `check`): "[sandbox] hide X: not there, so nothing is hidden for
