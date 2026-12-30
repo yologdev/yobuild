@@ -61,8 +61,9 @@ yobuild --version
 - **Rust** (a recent stable toolchain, 1.88+), only to build it.
 - **Platforms:** macOS and Linux. On Windows, `yobuild new` and
   `yobuild skill install` work, and `run` and `check` refuse.
-- **Node 22.19+ and npm 11.19+** for any agent with plugins (or a pinned
-  MCP server, or the terminal UI). Node 22 brings npm 10: update it with
+- **Node 22.19+ and npm 11.19+** for an agent with pi, DSH or hooks
+  plugins, or a plugin program Node starts (or a pinned MCP server, or
+  the terminal UI); a `.py` plugin needs `python3` on your PATH. Node 22 brings npm 10: update it with
   `npm install -g npm@latest`. yobuild says what it found when either is
   missing or older.
 - **A model key** for live runs only, in the variable the provider uses
@@ -151,7 +152,8 @@ web = true
 ```
 
 - **The tables:** `[agent]`, `[limits]`, one `[[plugin]]` or `[[mcp]]` per
-  part, `[builtins]`, `[frontend]` (and `[dsh]`, `[session]`). Every key is in the
+  part, `[builtins]`, `[frontend]` (and `[dsh]`, `[session]`, `[extend]`,
+  `[sandbox]`, `[serve]`, `[app]`). Every key is in the
   [manifest reference](../skill/yobuild/reference/manifest.md), with
   patterns and how to write the prompt.
 - **Read strictly:** an unknown key or a range instead of a version is
@@ -181,7 +183,9 @@ web = true
   `import { definePlugin } from "yoagent-plugin"` (Node) and `from
   yoagent_plugin import Plugin` (Python) find the SDK yobuild ships. It
   can offer tools and judge or change the run through hooks; what it may
-  ask of yobuild is what its `grants` name.
+  ask of yobuild is what its `grants` name. With `policy = true` its
+  `beforeTool` hook is the agent's approval policy: while it cannot
+  answer, calls are denied.
 - **yobuild's own plugins** are named, not given a path (the first two
   only draw on the page: nothing is installed or started for them; `rutis`
   is the key they are named by — a rutis plugin of your own,
@@ -309,8 +313,9 @@ DEEPSEEK_API_KEY=… yobuild run path/to/agent.toml --once "a task"   # one task
   - the exit code is 0 only if the run completed.
 - **`--resume`** continues the conversation this agent last had in this
   folder ([below](#resuming-a-session)).
-- **`--measure`** says each plugin's time and each runtime's memory after
-  each run, when the agent has plugins.
+- **`--measure`** says each plugin's time and its process's memory
+  (`plugin:<name>`; `dsh` for the DSH plugins together) after each run,
+  when the agent has plugins.
 - **Each run's cost** is shown as it ends: on the page's last line for
   the run (` · $0.0034`), and under `--once` as a line on stderr
   (`Cost: $0.0034 (…)`). With `facts`, a notice says what changed in the
@@ -534,7 +539,7 @@ and the agent's tools reach your files. What yobuild does:
   model's key included. Your files (a `~/.aws/credentials`, a `.env`) are
   still readable, unless the sandbox hides them.
 - **The sandbox**, on request: with a `[sandbox]` table, every plugin
-  runtime and stdio MCP server starts confined (bubblewrap on Linux,
+  and stdio MCP server starts confined (bubblewrap on Linux,
   `sandbox-exec` on macOS). They write only to the agent's folder (not
   its repository's `.git`), temp and the folders `write` names; they
   cannot read your SSH keys, GnuPG, cloud, GitHub and AI tools' logins,
@@ -561,7 +566,9 @@ and the agent's tools reach your files. What yobuild does:
   cannot start inside another sandbox: run yobuild yourself, not from
   inside a coding agent's or an app's sandbox. Either way yobuild tries
   it before anything starts and refuses with what to do. `check` says
-  which entries are confined.
+  which entries are confined. yobuild's own folder must be outside what
+  plugins may write: with `YOBUILD_HOME` in the agent's folder, a temp
+  folder or a `write` entry, the run is refused.
 - **Budgets and limits**, per run and per session; a run that would spend
   more stops, and says which limit.
 - **Questions that do not block:** the agent asks with `ask_owner` and
@@ -603,11 +610,16 @@ it):
 - `plugins/<set>/<hash>/`: agents' pinned packages, shared by agents whose
   pins resolve alike;
 - `logs/<agent>-<hash>/`: each agent's run log (`runs.jsonl`, and
-  `runs.1.jsonl` once it passed 2 MiB), what `yobuild log` reads.
+  `runs.1.jsonl` once it passed 2 MiB), what `yobuild log` reads;
+- `sessions/<agent>-<hash>/`: each agent's saved session, what
+  `--resume` continues;
+- `cache/` (the live price table) and `serve/` (what `yobuild serve`
+  says of itself while it runs).
 
 Old folders are not removed. Delete `~/.yobuild`, or any folder in it,
 whenever no yobuild is running: what is needed is installed again (but
-not the run logs: keep `logs/` to keep them).
+not the run logs and the saved sessions: keep `logs/` and `sessions/`
+to keep them).
 
 ## Upgrading
 
@@ -615,8 +627,10 @@ See the README's [Upgrading](../README.md#upgrading):
 - the new binary;
 - `yobuild skill install` again, which updates the skill if nobody edited
   it;
-- a DSH lock that a new DSH base made stale, locked again by one run
-  without `--locked`.
+- a lock that a new pi builder or DSH base made stale, locked again by
+  one run without `--locked`;
+- from 0.3 to 0.4, a rutis plugin of your own written again as a plugin
+  program (`plugin = "./file"`).
 
 What each release changes is in the [CHANGELOG](../CHANGELOG.md).
 

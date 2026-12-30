@@ -57,7 +57,7 @@ writes a starter to fill in.
 
 ## What else you can build
 
-An agent is any mix of parts that load. There are four kinds:
+An agent is any mix of parts that load. There are five kinds:
 
 - **MCP servers.** MCP is the common way to give an AI model tools, and
   there are servers for many services and file types. yobuild runs most
@@ -73,6 +73,8 @@ An agent is any mix of parts that load. There are four kinds:
   questions to you.
 - **Plugins of your own:** a small JavaScript, TypeScript or Python file that
   yobuild starts as a program beside the agent, for the one tool nobody publishes.
+- **Hook scripts:** the scripts you already use with another coding
+  agent to allow or block its tool calls, run unchanged.
 
 Not every published plugin loads. Many need their own app around them,
 and yobuild refuses those instead of half running them. The skill's
