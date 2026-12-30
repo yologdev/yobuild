@@ -527,13 +527,115 @@ fn yobuilds_own_folder_in_a_writable_one_is_refused() {
         assert!(rules(&p.cwd, &around_again).is_ok());
     }
 
-    // Outside every writable folder — the usual place, there or not, and
-    // an agent working inside it — nothing is refused and nothing made.
+    // Outside every writable folder — the usual place, there or not —
+    // nothing is refused and nothing made. (An agent working inside it is
+    // refused: the next test.)
     assert!(rules(&p.cwd, &outside).is_ok());
     let unmade = p.home.join("not-made");
     assert!(rules(&p.cwd, &unmade).is_ok());
     assert!(!unmade.exists());
-    let agent = outside.join("agents/a");
-    std::fs::create_dir_all(&agent).unwrap();
-    assert!(rules(&agent, &outside).is_ok());
+}
+
+#[test]
+fn a_writable_folder_in_yobuilds_own_is_refused() {
+    let p = places();
+    let own = p.home.join(".yobuild");
+    let plugins = own.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let around = |dsh: Option<&Path>| Around {
+        dsh_home: dsh.map(Path::to_path_buf),
+        yobuild: Some(own.clone()),
+        ..Around::default()
+    };
+    let refused = |what: &str| {
+        format!(
+            "the sandbox: {what} is in yobuild's own folder {}, which holds the files plugins start from: name a folder outside it, or set YOBUILD_HOME to a folder that does not hold it (the default is ~/.yobuild)",
+            own.display()
+        )
+    };
+    let may_write = format!("{}, which plugins may write,", plugins.display());
+
+    // Named by `write`, by `YOAGENT_DSH_HOME`, or the agent's own folder.
+    assert_eq!(
+        Rules::of(
+            &settings(&["~/.yobuild/plugins"], &[]),
+            &p.cwd,
+            &p.home,
+            &around(None)
+        )
+        .unwrap_err(),
+        refused(&may_write)
+    );
+    assert_eq!(
+        Rules::of(
+            &settings(&[], &[]),
+            &p.cwd,
+            &p.home,
+            &around(Some(&plugins))
+        )
+        .unwrap_err(),
+        refused(&may_write)
+    );
+    assert_eq!(
+        Rules::of(&settings(&[], &[]), &plugins, &p.home, &around(None)).unwrap_err(),
+        refused(&format!("the agent's folder {}", plugins.display()))
+    );
+
+    // Through a link outside it that leads inside.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&plugins, p.home.join("link")).unwrap();
+        assert_eq!(
+            Rules::of(&settings(&["~/link"], &[]), &p.cwd, &p.home, &around(None)).unwrap_err(),
+            refused(&may_write)
+        );
+    }
+
+    // A folder of the home that is a link out of it (a cache moved to
+    // another disk): writing where it leads, or above that, is writing
+    // the home's.
+    #[cfg(unix)]
+    {
+        let moved = p.root.join("out/moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::os::unix::fs::symlink(&moved, own.join("runtime")).unwrap();
+        let out = p.root.join("out");
+        for (write, what) in [(&moved, &moved), (&out, &out)] {
+            let error = Rules::of(
+                &settings(&[write.to_str().unwrap()], &[]),
+                &p.cwd,
+                &p.home,
+                &around(None),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains(&format!("{}, which plugins may write", what.display()))
+                    && error.contains("yobuild's own folder"),
+                "{error}"
+            );
+        }
+    }
+
+    // A folder beside it is the owner's to name, and a home not made yet
+    // holds nothing.
+    let beside = p.home.join(".yobuild-notes");
+    std::fs::create_dir_all(&beside).unwrap();
+    Rules::of(
+        &settings(&["~/.yobuild-notes"], &[]),
+        &p.cwd,
+        &p.home,
+        &around(None),
+    )
+    .unwrap();
+    let later = Around {
+        yobuild: Some(p.home.join("not-made")),
+        ..Around::default()
+    };
+    Rules::of(
+        &settings(&["~/.yobuild/plugins"], &[]),
+        &p.cwd,
+        &p.home,
+        &later,
+    )
+    .unwrap();
 }
