@@ -168,11 +168,12 @@ fn start() -> Result<ExitCode, BoxError> {
         }
         Some(path) if !path.starts_with('-') => PathBuf::from(path),
         // Every word after the manifest may be the task's, so its place
-        // is fixed: said, where the usage alone would not say why.
+        // is fixed: said, before the usage (the option may not be one
+        // this command takes).
         Some(option) => {
             let command = command.as_deref().unwrap_or("run");
             return Err(format!(
-                "{option}: the manifest comes first, then the options: yobuild {command} <agent.toml> {option} …"
+                "{option}: the manifest comes first, then the options: yobuild {command} <agent.toml> {option} …\n{USAGE}"
             )
             .into());
         }
@@ -402,9 +403,6 @@ fn stopped_report(path: &std::path::Path, error: &str) {
     }
 }
 
-/// `yobuild log <agent.toml> [-n N] [--json]`: the agent's last runs, as
-/// its run log keeps them (design §16) — oldest first, so the latest is
-/// last; `--json` the entries as logged.
 /// The one manifest `check` and `log` take, wherever it stands among
 /// their options: a second one is refused, naming both.
 fn one_manifest(command: &str, path: &mut Option<PathBuf>, word: String) -> Result<(), BoxError> {
@@ -421,6 +419,9 @@ fn one_manifest(command: &str, path: &mut Option<PathBuf>, word: String) -> Resu
     }
 }
 
+/// `yobuild log <agent.toml> [-n N] [--json]`: the agent's last runs, as
+/// its run log keeps them (design §16) — oldest first, so the latest is
+/// last; `--json` the entries as logged.
 fn log(mut args: impl Iterator<Item = String>) -> Result<ExitCode, BoxError> {
     use std::io::Write;
     use yobuild::run_log::RunLog;
