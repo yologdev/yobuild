@@ -401,7 +401,9 @@ Codex's and pi's logins, the shell profiles and histories) and what
 `hide` adds; they cannot reach the terminal; the network stays open. Each path begins `./` or `../` (from the manifest's
 folder), `/` or `~/`; not the whole home folder or `/`. Refused at start:
 an agent run in the home folder itself, a `write` folder that is not
-there or holds the home folder, a `hide` holding the agent's folder.
+there or holds the home folder, a `hide` holding the agent's folder,
+and yobuild's own folder (`~/.yobuild`, or `YOBUILD_HOME`) in a folder
+plugins may write or holding one (the agent's folder, a `write` entry).
 Not confined: the agent's own tools (`bash` included; the gate judges
 them). It does not stop a plugin reading what is not hidden (another
 project, the folder's `.env`) and sending it, and what a plugin writes

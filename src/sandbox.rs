@@ -147,9 +147,15 @@ struct Around {
     dsh_home: Option<PathBuf>,
     /// `XDG_RUNTIME_DIR`, on Linux.
     runtime: Option<PathBuf>,
-    /// yobuild's home, there or not: no writable folder may hold it.
+    /// yobuild's home, there or not: no writable folder may hold it, or
+    /// be in it.
     yobuild: Option<PathBuf>,
 }
+
+/// The folders in yobuild's home it starts files from or keeps its own
+/// in (`install.rs`, `runtime.rs`, `sessions.rs`, `prices.rs`,
+/// `run/serve.rs`, `run_log.rs`).
+const OWN: [&str; 6] = ["plugins", "runtime", "sessions", "cache", "serve", "logs"];
 
 /// Every place the way to `path` (absolute) goes through, as the system
 /// walks it: each folder and each link on it, a link followed by hand to
@@ -275,45 +281,69 @@ impl Rules {
             // From the working folder when it is not absolute, as the
             // system would read it.
             let absolute = std::path::absolute(yobuild).unwrap_or_else(|_| yobuild.clone());
-            let way = way_to(&absolute);
+            // The home, and the folders in it yobuild starts files from
+            // or keeps its own in: one of them may be a link out of the
+            // home (a cache moved to another disk), so each is looked at
+            // as the home is.
+            let mut own = vec![absolute.clone()];
+            for name in OWN {
+                let folder = absolute.join(name);
+                if folder.symlink_metadata().is_err() {
+                    continue;
+                }
+                // One level below: a set of packages, a runtime set.
+                let below = std::fs::read_dir(&folder).into_iter().flatten();
+                own.extend(below.flatten().map(|entry| entry.path()));
+                own.push(folder);
+            }
             // By name for what is not there, and by what the folder is for
             // what is: a name in another case, or another form of its
             // letters, or the system's second path to a volume, is the
             // same folder under a name `starts_with` does not know.
-            let held = |w: &&PathBuf| {
-                let folder = identity(w);
-                way.iter().any(|place| {
-                    place.starts_with(w) || (folder.is_some() && identity(place) == folder)
-                })
-            };
-            if let Some(holder) = write.iter().find(held) {
+            let held_by = |way: &[PathBuf]| -> Result<(), String> {
+                let held = |w: &&PathBuf| {
+                    let folder = identity(w);
+                    way.iter().any(|place| {
+                        place.starts_with(w) || (folder.is_some() && identity(place) == folder)
+                    })
+                };
+                let Some(holder) = write.iter().find(held) else {
+                    return Ok(());
+                };
                 let what = match *holder == cwd {
                     true => "the agent's folder".to_owned(),
                     false => format!("{}, which plugins may write", holder.display()),
                 };
-                return Err(format!(
+                Err(format!(
                     "the sandbox: yobuild's own folder {} is in {what}, and it holds the files plugins start from: set YOBUILD_HOME to a folder plugins cannot write (the default is ~/.yobuild)",
                     yobuild.display()
-                ));
-            }
+                ))
+            };
+            held_by(&way_to(&absolute))?;
             // The other way round: a writable folder inside it. What is
             // there starts unconfined too (the terminal UI, another
             // agent's plugins), so a plugin writing it would leave the
             // sandbox at the next start. By what the folders are, as
             // above; a home not there yet holds nothing.
-            if let Some(own) = identity(&absolute) {
-                let inside = |w: &&PathBuf| w.ancestors().any(|a| identity(a) == Some(own));
-                if let Some(folder) = write.iter().find(inside) {
-                    let what = match *folder == cwd {
-                        true => format!("the agent's folder {}", folder.display()),
-                        false => format!("{}, which plugins may write,", folder.display()),
-                    };
-                    return Err(format!(
-                        "the sandbox: {what} is in yobuild's own folder {}, which holds the files plugins start from: name a folder outside it, or set YOBUILD_HOME to a folder that does not hold it (the default is ~/.yobuild)",
-                        yobuild.display()
-                    ));
-                }
+            let ids: Vec<(u64, u64)> = own.iter().filter_map(|place| identity(place)).collect();
+            let inside = |w: &&PathBuf| {
+                w.ancestors()
+                    .any(|a| identity(a).is_some_and(|id| ids.contains(&id)))
+            };
+            if let Some(folder) = write.iter().find(inside) {
+                let what = match *folder == cwd {
+                    true => format!("the agent's folder {}", folder.display()),
+                    false => format!("{}, which plugins may write,", folder.display()),
+                };
+                return Err(format!(
+                    "the sandbox: {what} is in yobuild's own folder {}, which holds the files plugins start from: name a folder outside it, or set YOBUILD_HOME to a folder that does not hold it (the default is ~/.yobuild)",
+                    yobuild.display()
+                ));
             }
+            // A folder of the home that leads out of it, into or through
+            // what plugins may write.
+            let ways: Vec<PathBuf> = own.iter().flat_map(|place| way_to(place)).collect();
+            held_by(&ways)?;
         }
         let mut hide: Vec<Hidden> = Vec::new();
         let mut notes = Vec::new();

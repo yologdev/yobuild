@@ -591,6 +591,31 @@ fn a_writable_folder_in_yobuilds_own_is_refused() {
         );
     }
 
+    // A folder of the home that is a link out of it (a cache moved to
+    // another disk): writing where it leads, or above that, is writing
+    // the home's.
+    #[cfg(unix)]
+    {
+        let moved = p.root.join("out/moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::os::unix::fs::symlink(&moved, own.join("runtime")).unwrap();
+        let out = p.root.join("out");
+        for (write, what) in [(&moved, &moved), (&out, &out)] {
+            let error = Rules::of(
+                &settings(&[write.to_str().unwrap()], &[]),
+                &p.cwd,
+                &p.home,
+                &around(None),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains(&format!("{}, which plugins may write", what.display()))
+                    && error.contains("yobuild's own folder"),
+                "{error}"
+            );
+        }
+    }
+
     // A folder beside it is the owner's to name, and a home not made yet
     // holds nothing.
     let beside = p.home.join(".yobuild-notes");
