@@ -7,11 +7,13 @@ locks it again (commit the new lock).
 
 ## 0.4.0-dev.1 — 2026-12-30
 
-A development release: it depends on development releases of yoagent
+A development version: it depends on development releases of yoagent
 (0.28.5-dev.1) and yoagent-plugins (0.1.0-dev.1), pinned exactly. The
-stable 0.4.0 follows theirs. Install it by naming the version (`cargo
-install yobuild --version 0.4.0-dev.1`): cargo takes no pre-release
-otherwise.
+stable 0.4.0 follows theirs. It is the version of this repository's
+main branch, not a release: nothing is tagged and nothing is on
+crates.io, where `cargo install yobuild` still gives 0.3. To try it,
+build it from the repository (`cargo install --git
+https://github.com/yologdev/yobuild yobuild`).
 
 yobuild moves to current yoagent and off the rutis bridge: every plugin is now a process of
 its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
