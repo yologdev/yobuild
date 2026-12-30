@@ -10,7 +10,7 @@ small built-ins of its own, on top of the
 an agent is a short settings file and a prompt.
 
 > Status: **0.3** (macOS and Linux; on crates.io, and binaries on the
-> releases page). Built: the manifest, `yobuild run` and `yobuild check`,
+> releases page); **0.4** is out as a development release, `0.4.0-dev.1`. Built: the manifest, `yobuild run` and `yobuild check`,
 > installing pinned plugins, plugins of your own as one file (`plugin =
 > …`) and other agents' hook scripts (`hooks = …`), the built-ins, the frontends (web page,
 > phone, terminal), the host layer (grants, the kept environment), a

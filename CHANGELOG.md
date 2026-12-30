@@ -5,10 +5,15 @@ base changed**, because a lock with DSH plugins records it: when it
 changed, `--locked` refuses such a lock, and one run without `--locked`
 locks it again (commit the new lock).
 
-## Unreleased
+## 0.4.0-dev.1 — 2026-12-30
 
-yobuild moves to current yoagent (0.28.4, from its repository until its
-next release) and off the rutis bridge: every plugin is now a process of
+A development release: it depends on development releases of yoagent
+(0.28.5-dev.1) and yoagent-plugins (0.1.0-dev.1), pinned exactly. The
+stable 0.4.0 follows theirs. Install it by naming the version (`cargo
+install yobuild --version 0.4.0-dev.1`): cargo takes no pre-release
+otherwise.
+
+yobuild moves to current yoagent and off the rutis bridge: every plugin is now a process of
 its own on yoagent's `yoagent-plugins`. The DSH base is unchanged.
 
 - **Breaking: a rutis plugin of your own no longer loads.** `rutis =
