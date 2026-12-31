@@ -1,6 +1,6 @@
 [package]
 name = "yobuild"
-version = "0.4.0-dev.1"
+version = "0.4.0"
 edition = "2021"
 resolver = "3"
 description = "Build an agent by choosing its parts: plugins from other ecosystems on the yoagent loop, a few built-ins of its own, and a frontend"
@@ -65,13 +65,11 @@ pkg-fmt = "tgz"
 async-trait = "0.1"
 # DshHome: a private, per-process home for DSH's own services.
 tempfile = "3"
-# yoagent and yoagent-plugins at their development releases (-dev), pinned
-# exactly: yoagent 0.28.4 lacks `yoagent::http` and `yoagent::process_group`,
-# which yoagent-plugins needs, and yoagent-plugins has no stable release
-# yet. yobuild's stable 0.4.0 waits for theirs.
-yoagent = "=0.28.5-dev.1"
+# 0.28.5 at least: it brings `yoagent::http` and `yoagent::process_group`,
+# which yoagent-plugins needs.
+yoagent = "0.28.5"
 # Plugins: one process and one yoagent `Extension` each.
-yoagent-plugins = "=0.1.0-dev.1"
+yoagent-plugins = "0.1.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
